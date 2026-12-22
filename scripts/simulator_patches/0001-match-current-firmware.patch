@@ -1,0 +1,483 @@
+diff --git a/src/BoardConfig.h b/src/BoardConfig.h
+index 7f29f41..a400052 100644
+--- a/src/BoardConfig.h
++++ b/src/BoardConfig.h
+@@ -250,6 +250,8 @@ struct ViewableInsets {
+   uint8_t left = 3;
+ };
+ 
++constexpr int8_t PIN_UNASSIGNED = -1;
++
+ struct BoardProfile {
+   Board board;
+   const char *name;
+@@ -260,6 +262,11 @@ struct BoardProfile {
+     int8_t up;
+     int8_t down;
+     int8_t toggleSwitch = -1;
++    int8_t back = PIN_UNASSIGNED;
++    int8_t left = PIN_UNASSIGNED;
++    int8_t right = PIN_UNASSIGNED;
++    int8_t power = PIN_UNASSIGNED;
++    int8_t adcLadderPin = PIN_UNASSIGNED;
+   } input;
+   ViewableInsets viewableInsets = {};
+   uint16_t displayWidth = 800;
+@@ -274,6 +281,7 @@ struct BoardProfile {
+   uint8_t tabBarWidthPct = 100;
+   uint8_t wifiMaxTxPower = 0;
+   float uiScale = 1.0f;
++  uint16_t pixelsPerInch = 0;
+ };
+ 
+ #if defined(SIMULATOR_DISPLAY_UC8179)
+@@ -296,22 +304,22 @@ inline constexpr BoardProfile XTEINK_X4 = {Board::XteinkX4, "xteink_x4",
+                                            InputStyle::XteinkAdcLadder,
+                                            X4_DISPLAY_CONTROLLER,
+                                            X4_DISPLAY_CONTROLLER_VARIANT,
+-                                           {4, 5}};
++                                           {.up = 4, .down = 5, .left = 1, .right = 2}};
+ inline constexpr BoardProfile XTEINK_X3 = {Board::XteinkX3, "xteink_x3",
+                                            InputStyle::XteinkAdcLadder,
+-                                           DisplayController::UC8253, 0, {4, 5}};
++                                           DisplayController::UC8253, 0, {.up = 4, .down = 5, .left = 1, .right = 2}};
+ inline constexpr BoardProfile XTEINK_X3_UC8279 = {
+     Board::XteinkX3Uc8279, "xteink_x3_uc8279", InputStyle::XteinkAdcLadder,
+-    DisplayController::UC8279, 0, {4, 5}};
++    DisplayController::UC8279, 0, {.up = 4, .down = 5, .left = 1, .right = 2}};
+ inline constexpr BoardProfile XTEINK_X4_PRO = {
+     Board::XteinkX4Pro, "xteink_x4_pro", InputStyle::DigitalButtons,
+     X4_DISPLAY_CONTROLLER,
+-    X4_DISPLAY_CONTROLLER_VARIANT, {0, 7}, {}, 800, 480,
++    X4_DISPLAY_CONTROLLER_VARIANT, {.up = 0, .down = 7, .left = 1, .right = 2}, {}, 800, 480,
+     {TouchController::Gt911}};
+ inline constexpr BoardProfile XTEINK_X4_CLASSIC = {
+     Board::XteinkX4Classic, "xteink_x4_classic", InputStyle::DigitalButtons,
+     X4_DISPLAY_CONTROLLER,
+-    X4_DISPLAY_CONTROLLER_VARIANT, {0, 7}, {9, 7, 3, 7}};
++    X4_DISPLAY_CONTROLLER_VARIANT, {.up = 0, .down = 7, .left = 1, .right = 2}, {9, 7, 3, 7}};
+ inline constexpr BoardProfile STICKY = {
+     Board::Sticky, "sticky", InputStyle::DigitalConfirmPowerHold,
+     DisplayController::SSD1677, 0, {5, 6}, {}, 800, 480, {TouchController::Gt911}};
+@@ -372,7 +380,7 @@ inline constexpr BoardProfile PICCO = {
+ // option selects it yet.
+ inline constexpr BoardProfile ONEPAGE = {
+     Board::OnePage, "onepage", InputStyle::OnePageAdcLadder,
+-    DisplayController::SSD1677, 0, {6, 9}, {0, 0, 0, 0}};
++    DisplayController::SSD1677, 0, {.up = 6, .down = 9, .adcLadderPin = 4}, {0, 0, 0, 0}};
+ 
+ #if defined(SIMULATOR_DEVICE_PICCO)
+ inline constexpr BoardProfile DEFAULT_DEVICE = PICCO;
+@@ -458,6 +466,11 @@ inline bool hasTouch() {
+          isEegoA4() || isPicco();
+ }
+ inline bool hasHomeKey() { return isX4Pro() || isMetalioEInk4() || isEegoA4() || isMetalioEInk4Plus(); }
++inline bool hasHorizontalKeys() {
++  return ACTIVE.input.left != PIN_UNASSIGNED ||
++         ACTIVE.input.right != PIN_UNASSIGNED ||
++         ACTIVE.input.adcLadderPin != PIN_UNASSIGNED;
++}
+ inline bool hasPwmFrontlight() { return isX4Pro() || isPaperMono() || isMetalioEInk4Plus(); }
+ inline bool hasI2cFrontlight() { return isEegoA4() || isPicco(); }
+ 
+diff --git a/src/HalClock.cpp b/src/HalClock.cpp
+index c51220b..161516f 100644
+--- a/src/HalClock.cpp
++++ b/src/HalClock.cpp
+@@ -26,6 +26,13 @@ void HalClock::setTimezone(const char *posixTz) {
+   tzset();
+ }
+ 
++bool HalClock::utcNow(time_t &out) const {
++  if (!_available)
++    return false;
++  out = std::time(nullptr);
++  return true;
++}
++
+ bool HalClock::localTime(struct tm &out) const {
+   if (!_available)
+     return false;
+diff --git a/src/HalClock.h b/src/HalClock.h
+index 638cffc..87e1bd3 100644
+--- a/src/HalClock.h
++++ b/src/HalClock.h
+@@ -16,6 +16,7 @@ class HalClock {
+   void begin();
+   bool isAvailable() const { return _available; }
+   void setTimezone(const char *posixTz);
++  bool utcNow(time_t &out) const;
+   bool localTime(struct tm &out) const;
+   bool getTime(uint8_t& hour, uint8_t& minute) const;
+   bool getDateTime(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& hour, uint8_t& minute) const;
+diff --git a/src/HalDisplay.cpp b/src/HalDisplay.cpp
+index 7c61037..d798e9a 100644
+--- a/src/HalDisplay.cpp
++++ b/src/HalDisplay.cpp
+@@ -536,7 +536,12 @@ void HalDisplay::waitRefreshComplete() {}
+ 
+ bool HalDisplay::supportsAsyncRefresh() const { return false; }
+ 
+-void HalDisplay::displayWindow(int, int, int, int) {
++void HalDisplay::displayGrayBuffer(bool, void (*idleWork)(void*), void* ctx) {
++  if (idleWork) idleWork(ctx);
++  composeGrayscalePreview();
++}
++
++void HalDisplay::displayWindow(int, int, int, int, bool) {
+   refreshDisplay(RefreshMode::FAST_REFRESH, false);
+ }
+ 
+@@ -707,7 +712,7 @@ void HalDisplay::cleanupGrayscaleBuffers(const uint8_t *bwBuffer) {
+     clearGrayscalePlanes();
+   }
+ }
+-void HalDisplay::displayGrayBuffer(bool, const unsigned char *, bool) {
++void HalDisplay::displayGrayBuffer(bool) {
+   composeGrayscalePreview();
+ }
+ 
+diff --git a/src/HalDisplay.h b/src/HalDisplay.h
+index 16be767..b8b4a6e 100644
+--- a/src/HalDisplay.h
++++ b/src/HalDisplay.h
+@@ -80,7 +80,8 @@ public:
+   void displayBufferAsync(RefreshMode mode = RefreshMode::FAST_REFRESH);
+   void waitRefreshComplete();
+   bool supportsAsyncRefresh() const;
+-  void displayWindow(int x, int y, int w, int h);
++  void displayWindow(int x, int y, int w, int h, bool turnOffScreen = false);
++  void displayGrayBuffer(bool turnOffScreen, void (*idleWork)(void* ctx), void* ctx);
+   void refreshDisplay(RefreshMode mode = RefreshMode::FAST_REFRESH,
+                       bool turnOffScreen = false);
+   void setBusyWaitSliceHook(bool (*)(int8_t, uint8_t)) {}
+@@ -88,6 +89,13 @@ public:
+   // Power management
+   void deepSleep();
+   void controllerIdle() {}
++  void refreshVcom() {}
++  void imageGrayLevels(uint8_t levels[4]) const {
++    levels[0] = 0;
++    levels[1] = 85;
++    levels[2] = 170;
++    levels[3] = 255;
++  }
+ 
+   // Access to frame buffer
+   uint8_t *getFrameBuffer() const;
+@@ -113,15 +121,15 @@ public:
+   void copyGrayscaleMsbBuffers(const uint8_t *msbBuffer);
+   void cleanupGrayscaleBuffers(const uint8_t *bwBuffer);
+ 
+-  void displayGrayBuffer(bool turnOffScreen = false,
+-                         const unsigned char *lut = nullptr,
+-                         bool factoryMode = false);
++  void displayGrayBuffer(bool turnOffScreen = false);
+ 
+   // Absolute 16-level image, as on the Metalio E-Ink 4 Plus: 4 bpp, panel
+   // rows, left pixel in the high nibble, 0 = white .. 15 = darkest. The
+   // preview shows an even ramp; the panel's level table only matters on glass.
+   bool supportsGray16Image() const;
+   bool displayGray16Image(const uint8_t *levels, bool fast = false);
++  bool displayGray16ImageAsync(const uint8_t *levels, bool fast) { return displayGray16Image(levels, fast); }
++  void setGlassFrame(const uint8_t *) {}
+   bool setGray16Levels(const uint8_t (*)[3]) { return false; }
+   bool getGray16Levels(uint8_t (*)[3]) const { return false; }
+ 
+diff --git a/src/HalGPIO.cpp b/src/HalGPIO.cpp
+index 119362a..0fdc1eb 100644
+--- a/src/HalGPIO.cpp
++++ b/src/HalGPIO.cpp
+@@ -1069,6 +1069,6 @@ void HalGPIO::startDeepSleep() {
+     SDL_Delay(10);
+   }
+ }
+-bool HalGPIO::verifyPowerButtonWakeup() { return true; }
++bool HalGPIO::verifyPowerButtonWakeup(unsigned long) { return true; }
+ 
+ HalGPIO gpio;
+diff --git a/src/HalGPIO.h b/src/HalGPIO.h
+index 1834301..0254b74 100644
+--- a/src/HalGPIO.h
++++ b/src/HalGPIO.h
+@@ -110,7 +110,9 @@ public:
+ 
+   // Verify power button was held long enough after wakeup.
+   // The host wake path is synthetic, so verification always succeeds.
+-  bool verifyPowerButtonWakeup();
++  bool verifyPowerButtonWakeup(unsigned long minimumHoldMs = 0);
++  // Simulator has no touch interrupt line, so an idle wait never ends on one.
++  bool consumeTouchEdge() { return false; }
+   bool isPowerButtonPhysicallyPressed() const { return true; }
+ 
+   // Check if USB is connected
+diff --git a/src/SimHttpFetch.h b/src/SimHttpFetch.h
+index ff2527a..4991a34 100644
+--- a/src/SimHttpFetch.h
++++ b/src/SimHttpFetch.h
+@@ -8,6 +8,7 @@
+ #include <unistd.h>
+ 
+ #include <array>
++#include <chrono>
+ #include <cctype>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -23,6 +24,8 @@
+ 
+ #include "SimHttpRoutes.h"
+ 
++#include "SimHttpLog.h"
++
+ namespace sim_http_fetch {
+ 
+ // Firmware HTTP timeouts. On the device each one limits a single wait (to
+@@ -330,16 +333,29 @@ inline bool fetch(const std::string& url, const char* method, const std::map<std
+                   const std::string& basicAuth, const char* body, Response& out, bool followRedirects = true,
+                   const Timeouts& timeouts = {}) {
+   out = Response{};
++  const auto started = std::chrono::steady_clock::now();
++  const char* source = "network";
++  bool ok = true;
+   const sim_http_routes::Result route =
+       sim_http_routes::respond(url, method, headers, out.statusCode, out.headers, out.body);
+-  if (route == sim_http_routes::Result::Answered) return true;
+-  if (route == sim_http_routes::Result::Refused) {
++  if (route == sim_http_routes::Result::Answered) {
++    source = "route";
++  } else if (route == sim_http_routes::Result::Refused) {
++    source = "route";
+     out.curlExitCode = 7;  // what curl reports when it cannot connect
+-    return false;
++    ok = false;
++  } else if (fetchFromMockRoot(url, out)) {
++    source = "mock";
++  } else if (fetchFromFileUrl(url, out)) {
++    source = "file";
++  } else {
++    ok = fetchWithCurl(url, method, headers, basicAuth, body, out, followRedirects, timeouts);
+   }
+-  if (fetchFromMockRoot(url, out)) return true;
+-  if (fetchFromFileUrl(url, out)) return true;
+-  return fetchWithCurl(url, method, headers, basicAuth, body, out, followRedirects, timeouts);
++  const auto elapsed = std::chrono::steady_clock::now() - started;
++  sim_http_log::record({method, url, headers, basicAuth, body, out.statusCode, out.body.size(), out.curlExitCode,
++                        source,
++                        static_cast<unsigned long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count())});
++  return ok;
+ }
+ 
+ }  // namespace sim_http_fetch
+diff --git a/src/SimHttpLog.cpp b/src/SimHttpLog.cpp
+new file mode 100644
+index 0000000..4505222
+--- /dev/null
++++ b/src/SimHttpLog.cpp
+@@ -0,0 +1,166 @@
++#include "SimHttpLog.h"
++
++#include <cctype>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++
++namespace sim_http_log {
++namespace {
++
++std::mutex mutex;
++FILE *output = nullptr;
++bool opened = false;
++
++std::string lowercase(std::string value) {
++  for (char &c : value)
++    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++  return value;
++}
++
++// Credentials stay out of the log; the length still shows a value was sent.
++bool isSecretName(const std::string &name) {
++  const std::string lower = lowercase(name);
++  for (const char *word : {"auth", "token", "key", "secret", "password",
++                           "cookie", "session", "signature"}) {
++    if (lower.find(word) != std::string::npos)
++      return true;
++  }
++  return false;
++}
++
++std::string redact(const std::string &value) {
++  return "<" + std::to_string(value.size()) + " chars>";
++}
++
++// "Bearer abc" -> "Bearer <3 chars>", so a wrong scheme is still visible.
++std::string redactHeader(const std::string &value) {
++  const size_t space = value.find(' ');
++  if (space == std::string::npos || space == 0)
++    return redact(value);
++  return value.substr(0, space + 1) + redact(value.substr(space + 1));
++}
++
++std::string redactQuery(const std::string &url) {
++  const size_t query = url.find('?');
++  if (query == std::string::npos)
++    return url;
++  const size_t fragment = url.find('#', query);
++  const size_t end = fragment == std::string::npos ? url.size() : fragment;
++  std::string out = url.substr(0, query + 1);
++  size_t start = query + 1;
++  while (start <= end) {
++    size_t next = url.find('&', start);
++    if (next == std::string::npos || next > end)
++      next = end;
++    const std::string param = url.substr(start, next - start);
++    const size_t equals = param.find('=');
++    if (equals != std::string::npos && isSecretName(param.substr(0, equals)))
++      out += param.substr(0, equals + 1) + redact(param.substr(equals + 1));
++    else
++      out += param;
++    if (next == end)
++      break;
++    out += '&';
++    start = next + 1;
++  }
++  return out + url.substr(end);
++}
++
++std::string jsonString(const std::string &value) {
++  std::string out = "\"";
++  for (const char c : value) {
++    switch (c) {
++    case '"':
++      out += "\\\"";
++      break;
++    case '\\':
++      out += "\\\\";
++      break;
++    case '\n':
++      out += "\\n";
++      break;
++    case '\r':
++      out += "\\r";
++      break;
++    case '\t':
++      out += "\\t";
++      break;
++    default:
++      if (static_cast<unsigned char>(c) < 0x20) {
++        char escaped[8];
++        std::snprintf(escaped, sizeof(escaped), "\\u%04x", c);
++        out += escaped;
++      } else {
++        out += c;
++      }
++    }
++  }
++  return out + "\"";
++}
++
++FILE *openOutput() {
++  if (opened)
++    return output;
++  opened = true;
++  const char *path = std::getenv("CROSSPOINT_SIM_HTTP_LOG");
++  if (!path || !*path)
++    return nullptr;
++  if (std::strcmp(path, "-") == 0) {
++    output = stderr;
++  } else {
++    // Append: a sleep/wake relaunch is a new process writing the same log.
++    output = std::fopen(path, "a");
++    if (!output)
++      std::fprintf(stderr, "[SIM] Cannot open HTTP log %s\n", path);
++  }
++  return output;
++}
++
++} // namespace
++
++void record(const Entry &entry) {
++  const std::lock_guard<std::mutex> lock(mutex);
++  FILE *file = openOutput();
++  if (!file)
++    return;
++
++  std::string line = "{\"method\":" +
++                     jsonString(entry.method ? entry.method : "GET") +
++                     ",\"url\":" + jsonString(redactQuery(entry.url)) +
++                     ",\"headers\":{";
++  bool first = true;
++  for (const auto &header : entry.headers) {
++    if (!first)
++      line += ',';
++    first = false;
++    line += jsonString(header.first) + ':' +
++            jsonString(isSecretName(header.first) ? redactHeader(header.second)
++                                                  : header.second);
++  }
++  line += '}';
++  if (!entry.basicAuth.empty()) {
++    const size_t colon = entry.basicAuth.find(':');
++    line += ",\"basic_auth\":" +
++            jsonString(entry.basicAuth.substr(0, colon) + ":" +
++                       redact(colon == std::string::npos
++                                  ? std::string()
++                                  : entry.basicAuth.substr(colon + 1)));
++  }
++  line += ",\"request_bytes\":" +
++          std::to_string(entry.body ? std::strlen(entry.body) : 0) +
++          ",\"status\":" + std::to_string(entry.status) +
++          ",\"response_bytes\":" + std::to_string(entry.responseBytes);
++  if (entry.curlExitCode != 0)
++    line += ",\"curl_exit\":" + std::to_string(entry.curlExitCode);
++  line += ",\"source\":" + jsonString(entry.source) +
++          ",\"ms\":" + std::to_string(entry.elapsedMs) + "}\n";
++
++  if (file == stderr)
++    line = "[SIM] HTTP " + line;
++  std::fputs(line.c_str(), file);
++  std::fflush(file);
++}
++
++} // namespace sim_http_log
+diff --git a/src/SimHttpLog.h b/src/SimHttpLog.h
+new file mode 100644
+index 0000000..00c37a5
+--- /dev/null
++++ b/src/SimHttpLog.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include <map>
++#include <string>
++
++// Records each HTTP request the firmware makes when CROSSPOINT_SIM_HTTP_LOG is
++// set (a file path, or "-" for stderr). See README.md.
++namespace sim_http_log {
++
++struct Entry {
++  const char *method;
++  const std::string &url;
++  const std::map<std::string, std::string> &headers;
++  const std::string &basicAuth;
++  const char *body;
++  int status;
++  size_t responseBytes;
++  int curlExitCode;
++  const char *source; // "network", "route", "mock", or "file"
++  unsigned long elapsedMs;
++};
++
++void record(const Entry &entry);
++
++} // namespace sim_http_log
+diff --git a/src/firmware_link_stubs.cpp b/src/firmware_link_stubs.cpp
+index 4c13736..74d67c2 100644
+--- a/src/firmware_link_stubs.cpp
++++ b/src/firmware_link_stubs.cpp
+@@ -95,3 +95,5 @@ extern "C" uint32_t uzlib_crc32(const void* data, unsigned int length, uint32_t
+   }
+   return crc ^ 0xffffffff;
+ }
++
++void useS31PsramForTls() {}
