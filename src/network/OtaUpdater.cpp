@@ -19,8 +19,8 @@
 #include "FirmwareFlasher.h"
 
 namespace {
-// Kaft updates from its own releases, not upstream CrossPoint's.
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/maxvoltar/kaft-crosspoint/releases/latest";
+// This fork updates from its own releases, not the original Kaft's. See docs/fork-updates.md.
+constexpr char latestReleaseUrl[] = "https://api.github.com/repos/zackbart/kaft-crosspoint/releases/latest";
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {

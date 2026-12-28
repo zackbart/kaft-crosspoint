@@ -1,0 +1,28 @@
+# Updating this fork
+
+"Check for updates" on the reader installs the latest release of
+`zackbart/kaft-crosspoint`, never the original Kaft's. With no release published,
+the check fails and changes nothing.
+
+To move to a new Kaft version, or ship a change of our own:
+
+1. Merge `upstream/theme` into a branch off `theme`. Keep our URL in
+   `src/network/OtaUpdater.cpp`.
+2. Set `[kaft] version` in `platformio.ini` higher than the version on the reader.
+   The updater ignores equal or lower numbers, and a `-dev` build counts as its
+   base version.
+3. Start the desktop preview with a copy of a card that already has settings and
+   books. Check that both survive.
+4. Merge into `theme`, then build in a fresh worktree of that commit. It must have
+   no `platformio.local.ini`, because releases are public:
+   `KAFT_RELEASE=1 pio run -e x4pro`
+5. Confirm the private server address is not in `.pio/build/x4pro/firmware.bin`.
+6. Copy that file to `kaft-<version>-x4pro.bin` and write the license notices with
+   `python3 scripts/build_release_license.py --env x4pro --output LICENSE-x4pro`.
+7. Publish both with `gh release create <version> --repo zackbart/kaft-crosspoint`.
+   The tag has no `v` and matches the version exactly.
+
+Keep old releases. A bad download or a file for another device is rejected before
+the switch, but nothing switches back from a version that installs and then
+crashes. Recover over USB by flashing the last good release (see
+[Install](../README.md#install)). Books and settings stay on the memory card.
