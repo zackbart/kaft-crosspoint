@@ -745,6 +745,21 @@ void setupDisplayAndFonts(bool seamless = false) {
   LOG_DBG("MAIN", "Fonts setup");
 }
 
+#ifdef KAFT_HOME_SERVER
+void useHomeServerOnFirstBoot() {
+  if (!Storage.exists(KOReaderCredentialStore::getFilePath())) {
+    KOREADER_STORE.setServerUrl(KAFT_HOME_SERVER);
+    KOREADER_STORE.saveToFile();
+  }
+  if (!Storage.exists(OpdsServerStore::getFilePath())) {
+    OpdsServer home;
+    home.name = "Home";
+    home.url = KAFT_HOME_SERVER "/opds";
+    OPDS_STORE.addServer(home);
+  }
+}
+#endif
+
 void setup() {
   BoardConfig::holdPowerRails();
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
@@ -876,6 +891,9 @@ void setup() {
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
+#ifdef KAFT_HOME_SERVER
+  useHomeServerOnFirstBoot();
+#endif
   OPDS_TOKENS.loadFromFile();
   LCP_PASSPHRASES.loadFromFile();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
