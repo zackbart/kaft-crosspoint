@@ -1,5 +1,6 @@
 #include "SdCardFontSystem.h"
 
+#include <BundledFonts.h>
 #include <EpdFontFamily.h>
 #include <Fnv1a.h>
 #include <FontCacheManager.h>
@@ -966,7 +967,27 @@ void SdCardFontSystem::addTtfSources(TtfEpdFont& font, TtfSource* sources) {
   }
 }
 
+#if KAFT_BUNDLED_FONTS
+bool SdCardFontSystem::openBundledSources(const SdCardFontFamilyInfo& family, TtfSource* sources) {
+  for (const auto& bundled : bundledFontFamilies()) {
+    if (family.name != bundled.name) continue;
+    for (const auto& file : bundled.files) {
+      TtfSource& source = sources[file.role];
+      source.borrowed = file.data;
+      source.size = file.size;
+      source.present = true;
+    }
+    sourceSlotGenerations_[sources == sourceSlots_[1]] = registry_.scanGeneration();
+    return true;
+  }
+  return false;
+}
+#endif
+
 bool SdCardFontSystem::openTtfFamilySources(const SdCardFontFamilyInfo& family, TtfSource* sources) {
+#if KAFT_BUNDLED_FONTS
+  if (family.isBundled()) return openBundledSources(family, sources);
+#endif
   // A single-file family (loose .ttf, or a folder with one file) supplies only
   // regular; TtfEpdFont then derives bold/italic from the wght axis or an
   // oblique shear. Extra files upgrade those styles to the real designs.
@@ -1268,7 +1289,7 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
 
   unloadTtf(renderer);
 
-  if (family.files.empty()) {
+  if (family.files.empty() && !family.isBundled()) {
     LOG_ERR("SDFS", "Vector family %s has no file", family.name.c_str());
     SETTINGS.clearSdFontFamily();
     return;

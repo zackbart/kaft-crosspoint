@@ -6,6 +6,7 @@ Edit sources, not generated output. Stage only sources.
 
 | Source | Generator | Ignored output |
 | --- | --- | --- |
+| `lib/EpdFont/builtinFonts/reading/` and `reading.local/` (TTF) | `scripts/build_bundled_fonts.py`, run by the PlatformIO pre-build | `lib/EpdFont/BundledFontData.generated.h` |
 | `src/network/html/` (HTML, JS, CSS, SVG) | `scripts/build_html.py`, run by the PlatformIO pre-build | `src/network/html/**/*.generated.h` |
 | `lib/I18n/translations/*.yaml` | `scripts/gen_i18n.py` | `lib/I18n/I18nKeys.h`, `I18nStrings.h`, `I18nStrings.cpp` |
 

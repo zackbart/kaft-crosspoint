@@ -3318,7 +3318,9 @@ void CrossPointWebServer::handleFontList() const {
   reply.write(head);
 
   JsonDocument doc;
+  bool first = true;
   for (const auto& family : families) {
+    if (family.isBundled()) continue;  // the page manages card fonts only
     doc.clear();
     doc["name"] = family.name;
 
@@ -3335,7 +3337,8 @@ void CrossPointWebServer::handleFontList() const {
       reply.end();
       return;
     }
-    if (&family != &families.front()) reply.write(',');
+    if (!first) reply.write(',');
+    first = false;
     serializeJson(doc, reply);
     yield();
     resetTaskWatchdogIfSubscribed();  // writing a full chunk blocks on the network

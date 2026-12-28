@@ -53,7 +53,7 @@ so you see the result as you change it.
 
 ## Fonts
 
-Kaft uses the Allo typeface. To read in another font, copy `.ttf` or `.otf`
+Kaft uses the Allo typeface and also comes with Lexend. To read in another font, copy `.ttf` or `.otf`
 files to a `fonts` folder on the memory card. Variable fonts work too. See
 [SD card fonts](docs/sd-card-fonts.md).
 

@@ -14,7 +14,8 @@ To move to a new Kaft version, or ship a change of our own:
 3. Start the desktop preview with a copy of a card that already has settings and
    books. Check that both survive.
 4. Merge into `theme`, then build in a fresh worktree of that commit. It must have
-   no `platformio.local.ini`, because releases are public:
+   no `platformio.local.ini` and no `lib/EpdFont/builtinFonts/reading.local/`,
+   because releases are public:
    `KAFT_RELEASE=1 pio run -e x4pro`
 5. Confirm the private server address is not in `.pio/build/x4pro/firmware.bin`.
 6. Copy that file to `kaft-<version>-x4pro.bin` and write the license notices with

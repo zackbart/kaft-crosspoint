@@ -407,7 +407,18 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
 - The Metalio build has no Noto Sans. Its built-in reading font is Allo,
   loaded from the same flash bytes as the UI font (`loadBundledReaderTtf` in
   `src/SdCardFontSystem.cpp`) and shown as "Allo" in the font list. A font
-  from the card still takes its place. Flash is about 79% full.
+  from the card still takes its place. Flash is about 83% full.
+- Reading fonts in flash: `-DKAFT_BUNDLED_FONTS=1` (Kaft envs and the
+  simulator) adds the families in `lib/EpdFont/builtinFonts/reading/` (Lexend)
+  and the git-ignored `reading.local/` to the font lists.
+  `scripts/build_bundled_fonts.py` writes them to
+  `lib/EpdFont/BundledFontData.generated.h` before each build.
+  `SdCardFontRegistry::addBundledFamilies` lists them after the card scan, so a
+  card family of the same name wins (if it cannot be read, the bundled one
+  stands in until the next scan); they have no `root`
+  (`SdCardFontFamilyInfo::isBundled`). `SdCardFontSystem::openBundledSources`
+  reads them straight from flash, without a copy in RAM. The web Fonts page
+  leaves them out. See [docs/sd-card-fonts.md](docs/sd-card-fonts.md#fonts-built-into-the-firmware).
 - Dictionary definitions and book descriptions draw in the UI body font
   (`DICT_TEXT_FONT_ID` in `src/util/DictHtmlPages.h`), not the reading font.
 - Tap targets (reader menu > Advanced settings > Page turning):

@@ -87,6 +87,33 @@ On devices with external RAM, the **Fonts** tab in File Transfer accepts `.ttf`
 and `.otf` uploads as well as `.cpfont` files. To remove a loose font file, delete
 that file from the SD card. The Fonts page can delete families stored in subfolders.
 
+## Fonts built into the firmware
+
+Kaft builds include reading fonts, so nothing has to be copied to the memory
+card. They appear in the
+same font lists as card fonts, for books and for menus. A family on the card
+with the same name takes priority. The **Fonts** tab in File Transfer lists
+card fonts only.
+
+The build takes one folder per family from two places in
+`lib/EpdFont/builtinFonts/`:
+
+- `reading/`: fonts in the repository. Each needs a license that allows this,
+  kept in the family folder and noted in `licenses/fonts.txt`.
+- `reading.local/`: your own fonts. Git ignores this folder, so use it for
+  fonts you may not share. Do not share firmware built with such fonts either.
+  "Check for updates" installs the public release, which does not have them:
+  update by building and flashing again, or keep copies on the memory card.
+
+Name the files by style:
+
+    lib/EpdFont/builtinFonts/reading.local/Bookerly/Bookerly-Regular.ttf
+    lib/EpdFont/builtinFonts/reading.local/Bookerly/Bookerly-Italic.ttf
+
+`-Regular`, `-Bold`, `-Italic` and `-BoldItalic` are read, and only the regular
+is required. Files must be TrueType (`.ttf`); convert `.otf` files first. The build prints the families it
+added and their total size.
+
 ## Menu Fonts
 
 Choose a font under **Settings > Display > UI font**, then **Font**.

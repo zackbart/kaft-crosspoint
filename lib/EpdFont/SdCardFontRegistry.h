@@ -45,6 +45,9 @@ struct SdCardFontFamilyInfo {
   // Returns false when `outSize` is too small; `out` is then truncated.
   bool filePath(const SdCardFontFileInfo& file, char* out, size_t outSize) const;
 
+  // Compiled into flash (BundledFonts.h): no root and no `files`.
+  bool isBundled() const { return root == nullptr; }
+
   const SdCardFontFileInfo* findFile(uint8_t size, uint8_t style = 0) const;
   // Installed file closest to `pointSize` (ties → smaller). nullptr when the
   // family ships nothing in `style`.
@@ -123,6 +126,9 @@ class SdCardFontRegistry {
   static bool refineVectorStyles(const char* dirPath, std::vector<SdCardFontFileInfo>& files, bool& variable);
   static bool scanDirectory(const char* dirPath, SdCardFontFamilyInfo& family);
   void scanRoot(const char* rootPath, SavedFamilies* saved);
+#if KAFT_BUNDLED_FONTS
+  void addBundledFamilies();
+#endif
 #else
   static void scanDirectory(const char* dirPath, SdCardFontFamilyInfo& family);
   void scanRoot(const char* rootPath);

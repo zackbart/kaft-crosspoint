@@ -1,5 +1,7 @@
 #include "SdCardFontRegistry.h"
 
+#include "BundledFonts.h"
+
 #if CROSSPOINT_VECTOR_FONTS
 #include <FtFont.h>
 #endif
@@ -593,6 +595,21 @@ void SdCardFontRegistry::scanRoot(const char* rootPath) {
   }
 }
 
+#if KAFT_BUNDLED_FONTS
+void SdCardFontRegistry::addBundledFamilies() {
+  for (const auto& bundled : bundledFontFamilies()) {
+    if (findFamily(bundled.name)) continue;
+    SdCardFontFamilyInfo family;
+    family.name = bundled.name;
+    family.vector = true;
+    family.variable = bundled.variable;
+    const auto position = std::upper_bound(families_.begin(), families_.end(), family,
+                                           [](const auto& a, const auto& b) { return a.name < b.name; });
+    families_.insert(position, std::move(family));
+  }
+}
+#endif
+
 #if CROSSPOINT_VECTOR_FONTS
 bool SdCardFontRegistry::discover(SavedFamilies* saved) {
 #else
@@ -639,6 +656,9 @@ bool SdCardFontRegistry::discover() {
 #endif
     families_.resize(MAX_SD_FAMILIES);
   }
+#if KAFT_BUNDLED_FONTS
+  addBundledFamilies();
+#endif
   shrinkToFit(families_);  // the list is read-only until the next scan
 #if CROSSPOINT_VECTOR_FONTS
   if (saved) {

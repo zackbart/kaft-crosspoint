@@ -42,8 +42,9 @@ control does not help someone read, it should not be there.**
   no header. Every other sheet (the main menu, navigation, actions, page
   turning, dictionary) shows the status row, the menu header and the dimmed
   book.
-- **Real type.** Text uses TrueType: the built-in Allo typeface or any `.ttf`
-  or `.otf` on the memory card, including variable fonts. Do not add bitmap
+- **Real type.** Text uses TrueType: the built-in Allo typeface, the reading
+  fonts in `lib/EpdFont/builtinFonts/reading/`, or any `.ttf` or `.otf` on the
+  memory card, including variable fonts. Do not add bitmap
   fonts or `.cpfont` paths for Kaft features.
 - **Grays, not dither.** The panel has 16 gray levels. Icons, covers and text
   edges use flat gray tones, never dither patterns.
@@ -108,7 +109,7 @@ reason next to the code or in `THEME-NOTES.md`.
 - Internal RAM is still small even with PSRAM. Put large buffers (fonts,
   covers, caches) in PSRAM and budget internal heap separately; see
   [hardware-resources.md](hardware-resources.md).
-- Flash is about 79% full. New assets and fonts must earn their bytes.
+- Flash is about 83% full. New assets and fonts must earn their bytes.
 
 ### Code map
 
@@ -127,7 +128,7 @@ change. Read the entry for the area you are changing. In short:
 - Strings: every user-facing string uses `tr(STR_*)`. Add keys to
   `lib/I18n/translations/english.yaml` and regenerate; see the
   [translation workflow](generated-files-cache.md#translation-workflow).
-- Fonts: `src/SdCardFontSystem.cpp` loads Allo and card fonts through
+- Fonts: `src/SdCardFontSystem.cpp` loads Allo, bundled fonts and card fonts through
   FreeType (`lib/EpdFont/TtfEpdFont.cpp`).
 - FreeInk SDK: the `freeink-sdk` submodule points at a Kaft fork of the SDK.
   SDK changes go to that fork first, then the submodule pointer is committed

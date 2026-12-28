@@ -1138,3 +1138,11 @@ Source: https://github.com/joshpuckett/allo
 Copyright 2026 Josh Puckett (https://joshpuckett.me)
 Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
 SIL Open Font License 1.1; the full text is in lib/EpdFont/builtinFonts/allo/OFL.txt.
+
+========================================================================
+Lexend (bundled reading font, lib/EpdFont/builtinFonts/reading/Lexend/)
+Source: https://github.com/googlefonts/lexend
+========================================================================
+
+Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend), with Reserved Font Name “RevReading Lexend”.
+SIL Open Font License 1.1; the full text is in lib/EpdFont/builtinFonts/reading/Lexend/OFL.txt.

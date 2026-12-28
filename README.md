@@ -42,8 +42,8 @@ choices:
   into chapters, so you can see how far the next break is. Page numbers can
   count the chapter or the whole book.
 - **Real type.** The interface uses the [Allo](https://github.com/joshpuckett/allo)
-  typeface. Books use it too, or any `.ttf` or `.otf` font you put on the
-  memory card, including variable fonts. Text size and weight are adjustable
+  typeface. Books use it too, or [Lexend](https://www.lexend.com), or any
+  `.ttf` or `.otf` font you put on the memory card, including variable fonts. Text size and weight are adjustable
   for both; a variable font uses its own weights.
 - **Grays, not dither.** The interface uses the panel's gray levels as flat
   tones for icons, covers and smooth text edges.
@@ -124,7 +124,9 @@ Edge.
 Installing does not touch the books on the memory card.
 
 To add reading fonts, copy `.ttf` or `.otf` files to a `fonts` folder on the
-memory card. See [SD card fonts](docs/sd-card-fonts.md).
+memory card. See [SD card fonts](docs/sd-card-fonts.md). If you build Kaft
+yourself, you can also
+[build fonts into the firmware](docs/sd-card-fonts.md#fonts-built-into-the-firmware).
 
 ### Update
 

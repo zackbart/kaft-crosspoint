@@ -123,6 +123,10 @@ class SdCardFontSystem {
   static bool openTtfSource(TtfSource& s, const std::string& path);
   // Open every style file the family ships. False if regular failed to open.
   bool openTtfFamilySources(const SdCardFontFamilyInfo& family, TtfSource* sources);
+#if KAFT_BUNDLED_FONTS
+  // Point the style sources at a family compiled into flash.
+  bool openBundledSources(const SdCardFontFamilyInfo& family, TtfSource* sources);
+#endif
   // Register every present source with `font` (shared bytes / file handles).
   static void addTtfSources(TtfEpdFont& font, TtfSource* sources);
   // Close/free all style sources.
