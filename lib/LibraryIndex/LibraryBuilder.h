@@ -74,6 +74,7 @@ const char* libraryIndexPath();
 // A successful book transfer marks the retained index stale. The next Library
 // entry rebuilds it through the normal reconciliation path.
 bool markLibraryIndexDirty();
+bool persistLibraryIndexDirty();
 bool isLibraryIndexDirty();
 
 // Whether `path` (a full path or a bare name) passes the walk's name filter: a

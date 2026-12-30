@@ -1171,6 +1171,11 @@ bool markLibraryIndexDirty() {
   return true;
 }
 
+bool persistLibraryIndexDirty() {
+  markLibraryIndexDirty();
+  return Storage.exists(DIRTY_PATH);
+}
+
 bool isLibraryIndexDirty() { return dirtyInMemory || Storage.exists(DIRTY_PATH); }
 
 bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readMetadata) {

@@ -70,6 +70,7 @@
 #include "sync/SyncEngine.h"
 #include "util/AutoWarmth.h"
 #include "util/ButtonNavigator.h"
+#include "util/DailyArticles.h"
 #include "util/Gray16Tuning.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenInsets.h"
@@ -662,6 +663,15 @@ void enterDeepSleep() {
 
   deliverSleepPluginEvents(bluetoothStopped);
   syncBookOnSleep(bluetoothStopped);
+#if defined(KAFT_HOME_SERVER) && defined(KAFT_READER_CATALOG_ID)
+  if (bluetoothStopped) {
+    dailyarticles::refresh([] {
+      if (WiFi.status() != WL_CONNECTED) return joinWifiForSleep();
+      uint16_t battery = 0;
+      return !powerManager.readBatteryPercentage(battery) || battery >= 20;
+    });
+  }
+#endif
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.

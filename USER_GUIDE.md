@@ -122,3 +122,18 @@ More help is in [troubleshooting](docs/troubleshooting.md). Kaft is an early,
 personal project: report problems on
 [GitHub](https://github.com/maxvoltar/kaft-crosspoint/issues), with the crash
 report if there is one.
+
+## Daily saved articles
+
+On a personal build with daily reading enabled, save a link with Steve.
+The first time the reader sleeps each day with a saved Wi-Fi network in
+range, it checks for new saves. Set the clock, sign into the Home catalog
+or progress sync and keep the battery at 20% or higher. The reader stays
+asleep until you wake it.
+
+Look under Unread for Saved articles. Kaft starts with your existing
+saves, then picks up new and updated links. Each edition includes up to
+30 articles, oldest first, one chapter each. Large articles can reduce
+that number. Any remaining saves carry over to the next day.
+No new saves means no new book. If you save a link after today's check,
+you can still get it right away from the online catalog.

@@ -1412,3 +1412,20 @@ CROSSPOINT_SIM_WINDOW_SCALE=0.75 ~/.local/bin/pio run -e simulator_metalio_eink4
   waveform code. The second patch in `scripts/simulator_patches/` adds the
   Wi-Fi mode alias and the new grayscale capabilities to the pinned simulator.
   It reports the hardware-only Held refresh mode as unsupported.
+
+## Daily saved articles
+
+Private builds with both `KAFT_HOME_SERVER` and `KAFT_READER_CATALOG_ID`
+check Reader on the first eligible sleep of each local day. The sleep path
+in `src/main.cpp` reuses the saved Wi-Fi join after progress sync.
+`src/util/DailyArticles.cpp` checks the Home catalog login or the matching
+sync login and fetches the compact RSS attachment through CrossPoint Sync.
+The server must use HTTPS with a chain to ISRG Root X1. Review
+`src/util/ReaderRoot.h` if the server changes certificate authority.
+
+`DailyFeed.h` expects the Reader service's single-enclosure RSS format.
+The feed is capped at 1 KiB. Only a numeric range from the feed goes into
+the download URL. The EPUB streams to an SD staging file with a 4 MiB cap.
+The two requests share a 25-second cooperative deadline after the Wi-Fi join.
+`/.crosspoint/daily-articles` records the date and last saved timestamp after
+a successful download or an empty check. A failed check retries next sleep.
