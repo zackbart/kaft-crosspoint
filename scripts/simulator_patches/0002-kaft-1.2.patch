@@ -1,0 +1,36 @@
+diff --git a/src/HalDisplay.h b/src/HalDisplay.h
+--- a/src/HalDisplay.h
++++ b/src/HalDisplay.h
+@@ -8,5 +8,5 @@ public:
+   using Controller = BoardConfig::DisplayController;
+
+-  enum class GrayscaleMode : uint8_t { Overlay, Absolute, Direct };
++  enum class GrayscaleMode : uint8_t { Overlay, Absolute, Direct, Held };
+   enum class GrayscaleEncoding : uint8_t {
+     Unsupported,
+@@ -21,6 +21,7 @@ public:
+     bool stripUploads = false;
+     bool asyncBase = false;
+     bool stagingWhileBusy = false;
++    bool flatGray = false;
+
+     constexpr bool supported() const {
+       return encoding != GrayscaleEncoding::Unsupported;
+diff --git a/src/WiFi.h b/src/WiFi.h
+--- a/src/WiFi.h
++++ b/src/WiFi.h
+@@ -43,4 +43,5 @@
+ #define WIFI_MODE_STA WIFI_STA
+ #define WIFI_MODE_AP WIFI_AP
++#define WIFI_MODE_APSTA WIFI_AP_STA
+
+ class IPAddress {
+diff --git a/src/HalDisplay.cpp b/src/HalDisplay.cpp
+--- a/src/HalDisplay.cpp
++++ b/src/HalDisplay.cpp
+@@ -656,4 +656,5 @@
+ HalDisplay::GrayscaleCapabilities HalDisplay::grayscaleCapabilities(
+     GrayscaleMode mode) const {
++  if (mode == GrayscaleMode::Held) return {};
+   if (mode == GrayscaleMode::Absolute || mode == GrayscaleMode::Direct) {
+     return {GrayscaleEncoding::AbsolutePlanes,

@@ -35,19 +35,18 @@ SdCardFontSystem::~SdCardFontSystem() = default;
 namespace {
 
 #if CROSSPOINT_VECTOR_FONTS
-int computeTtfFontId(const char* familyName, const uint32_t contentKey, const uint8_t pointSize,
+int computeTtfFontId(const char* familyName, const uint32_t contentKey, const uint16_t sizeEighths,
                      const bool uiFallback = false) {
   static constexpr char VERSION_SALT[] = "TTF-content-v1";
   const char* name = familyName ? familyName : "";
   uint32_t hash = fnv1a::hash(VERSION_SALT, sizeof(VERSION_SALT));
   hash = fnv1a::hash(name, strlen(name) + 1, hash);
-  const uint8_t fields[] = {static_cast<uint8_t>(contentKey >> 24),
-                            static_cast<uint8_t>(contentKey >> 16),
-                            static_cast<uint8_t>(contentKey >> 8),
-                            static_cast<uint8_t>(contentKey),
-                            pointSize,
-                            static_cast<uint8_t>(uiFallback)};
+  const uint8_t fields[] = {static_cast<uint8_t>(contentKey >> 24), static_cast<uint8_t>(contentKey >> 16),
+                            static_cast<uint8_t>(contentKey >> 8),  static_cast<uint8_t>(contentKey),
+                            static_cast<uint8_t>(sizeEighths / 8),  static_cast<uint8_t>(uiFallback)};
   hash = fnv1a::hash(fields, sizeof(fields), hash);
+  // Whole sizes keep the id they always had, so books laid out in them stay valid.
+  if (const uint8_t fraction = sizeEighths % 8) hash = fnv1a::hash(&fraction, sizeof(fraction), hash);
   const int id = static_cast<int>(hash);
   return id != 0 ? id : 1;
 }
@@ -133,10 +132,10 @@ size_t computeTtfPrefixBytes(HalFile& file, const size_t fileLen, const size_t m
 // Point the reader font size at a size the given family actually ships, and
 // persist the change so the settings UI and the loaded font never disagree.
 // Guarded by the value-change check: a no-op snap must not write SPIFFS.
-void snapFontPointSizeTo(const uint8_t availablePointSize) {
-  if (availablePointSize == 0 || availablePointSize == SETTINGS.fontPointSize) return;
-  LOG_DBG("SDFS", "Font size %u unavailable, snapping to %u", SETTINGS.fontPointSize, availablePointSize);
-  SETTINGS.fontPointSize = availablePointSize;
+void snapFontSizeTo(const uint16_t availableEighths) {
+  if (availableEighths == 0 || availableEighths == SETTINGS.fontSizeEighths) return;
+  LOG_DBG("SDFS", "Font size %u/8 unavailable, snapping to %u/8", SETTINGS.fontSizeEighths, availableEighths);
+  SETTINGS.fontSizeEighths = availableEighths;
   SETTINGS.saveToFile();
 }
 
@@ -252,8 +251,8 @@ void SdCardFontSystem::begin(GfxRenderer& renderer, const EpdFontFamily* small, 
         loadTtfFamily(*family, renderer, /*registryWasDirty=*/false, /*setupFallbacks=*/false);
       } else
 #endif
-          if (manager_.loadFamily(*family, renderer, SETTINGS.fontPointSize)) {
-        snapFontPointSizeTo(manager_.currentPointSize());
+          if (manager_.loadFamily(*family, renderer, SETTINGS.fontPointSize())) {
+        snapFontSizeTo(manager_.currentPointSize() * 8);
         LOG_DBG("SDFS", "Loaded SD card font family: %s", SETTINGS.sdFontFamilyName);
       } else {
         LOG_ERR("SDFS", "Failed to load SD font family: %s (clearing)", SETTINGS.sdFontFamilyName);
@@ -376,7 +375,7 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
     }
     // An opportunistic scan can lose a family whose open source files still work.
     if (!wantedFam && readerFontUnavailable_ && !registryWasDirty && ttf_ && ttfFamily_ == wantedFamily &&
-        ttfPointSize_ == SETTINGS.fontPointSize) {
+        ttfSizeEighths_ == SETTINGS.fontSizeEighths) {
       return;
     }
   }
@@ -391,10 +390,13 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
     if (!currentFamily.empty()) {
       unloadCpfonts(renderer);
     }
-    // Back on a built-in family, which exists only at BUILTIN_READER_SIZES:
+    // Back on a built-in family, which exists only at builtinReaderSize():
     // a size inherited from an SD family has to come back into that set.
-    snapFontPointSizeTo(snapToNearestPointSize(BUILTIN_READER_SIZES, std::size(BUILTIN_READER_SIZES),
-                                               SETTINGS.fontPointSize));
+#if CROSSPOINT_ALLO_ONLY_UI
+    snapFontSizeTo(vectorReaderSizeEighths(SETTINGS.fontSizeEighths));
+#else
+    snapFontSizeTo(builtinReaderSize(SETTINGS.fontPointSize()) * 8);
+#endif
     return;
   }
 
@@ -409,11 +411,11 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
       handleMissingFamily();
       return;
     }
-    const auto* selected = family->findNearestSize(SETTINGS.fontPointSize);
+    const auto* selected = family->findNearestSize(SETTINGS.fontPointSize());
     const uint8_t wantedPt = selected ? selected->pointSize : 0;
     // Snap before the early return: the wanted size can already be loaded while
     // the setting still names a size this family does not ship.
-    snapFontPointSizeTo(wantedPt);
+    snapFontSizeTo(wantedPt * 8);
     if (!registryWasDirty && wantedPt == manager_.currentPointSize()) return;
     LOG_DBG("SDFS", "Reloading %s: size %u -> %u%s", wantedFamily, manager_.currentPointSize(), wantedPt,
             registryWasDirty ? " [registry dirty]" : "");
@@ -425,8 +427,8 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
 
   const auto* family = registry_.findFamily(wantedFamily);
   if (family) {
-    if (manager_.loadFamily(*family, renderer, SETTINGS.fontPointSize)) {
-      snapFontPointSizeTo(manager_.currentPointSize());
+    if (manager_.loadFamily(*family, renderer, SETTINGS.fontPointSize())) {
+      snapFontSizeTo(manager_.currentPointSize() * 8);
       setupUiFallbacks(renderer);
       LOG_DBG("SDFS", "Loaded SD font family: %s", wantedFamily);
     } else {
@@ -705,8 +707,10 @@ int SdCardFontSystem::resolveVariant(const int fontId, const float scale) {
 #if CROSSPOINT_VECTOR_FONTS
   if (ttf_ && fontId == ttfFontId_) {
     // Vector faces render at any size.
-    const int pointSize = std::clamp(static_cast<int>(ttfPointSize_ * scale + 0.5f), 6, 72);
-    if (pointSize == ttfPointSize_) return fontId;
+    const float base = ttfSizeEighths_ / 8.0f;
+    const float target = base * scale;
+    if (std::fabs(target - base) < 0.5f) return fontId;
+    const int pointSize = std::clamp(static_cast<int>(target + 0.5f), 6, 72);
     const int id = variantFontId(fontId, static_cast<uint8_t>(pointSize));
     return loadTtfVariant(static_cast<uint8_t>(pointSize), id) ? id : 0;
   }
@@ -804,7 +808,7 @@ int SdCardFontSystem::resolveFontId(const char* familyName, uint8_t /*pointSize*
   }
 #endif
   // The manager holds exactly one reader-size font, already selected for
-  // SETTINGS.fontPointSize, so the size argument is implicit — always return
+  // SETTINGS.fontSizeEighths, so the size argument is implicit — always return
   // that font's ID. ensureLoaded() must have run for the current settings first.
   return manager_.getFontId(familyName);
 }
@@ -891,7 +895,7 @@ void SdCardFontSystem::unloadTtf(GfxRenderer& renderer) {
   releaseTtfSources(ttfSources_, uiTtfSources_);
   ttfFamily_.clear();
   ttfFontId_ = 0;
-  ttfPointSize_ = 0;
+  ttfSizeEighths_ = 0;
   readerBundledAllo_ = false;
 }
 
@@ -1055,11 +1059,9 @@ bool SdCardFontSystem::loadBundledUiTtf(GfxRenderer& renderer) {
 void SdCardFontSystem::loadBundledReaderTtf(GfxRenderer& renderer) {
   // An SD reader face that is loaded (vector or .cpfont) keeps precedence.
   if (!ttfFamily_.empty() || !manager_.currentFamilyName().empty()) return;
-  // Built-in sizes only, as with the Noto faces this replaces.
-  snapFontPointSizeTo(
-      snapToNearestPointSize(BUILTIN_READER_SIZES, std::size(BUILTIN_READER_SIZES), SETTINGS.fontPointSize));
-  const uint8_t size = SETTINGS.fontPointSize;
-  if (readerBundledAllo_ && ttf_ && ttfPointSize_ == size) return;
+  snapFontSizeTo(vectorReaderSizeEighths(SETTINGS.fontSizeEighths));
+  const uint16_t size = SETTINGS.fontSizeEighths;
+  if (readerBundledAllo_ && ttf_ && ttfSizeEighths_ == size) return;
 
   unloadTtf(renderer);
   // The same flash bytes as the UI's Allo: no SD read and no copy. TtfEpdFont
@@ -1081,7 +1083,7 @@ void SdCardFontSystem::loadBundledReaderTtf(GfxRenderer& renderer) {
   const bool havePsram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) > 0;
   const size_t cacheBytes = havePsram ? 1024 * 1024 : 32 * 1024;
   const uint16_t maxGlyphs = havePsram ? 4096 : 768;
-  if (!ttf_->load(size, /*twoBit=*/true, cacheBytes, maxGlyphs)) {
+  if (!ttf_->load(size / 8.0f, /*twoBit=*/true, cacheBytes, maxGlyphs)) {
     LOG_ERR("SDFS", "Bundled Allo reader face failed to load");
     ttf_.reset();
     releaseTtfSources(ttfSources_, uiTtfSources_);
@@ -1091,9 +1093,9 @@ void SdCardFontSystem::loadBundledReaderTtf(GfxRenderer& renderer) {
   ttfFontId_ = computeTtfFontId("Allo", ttf_->contentKey(), size);
   renderer.insertFont(ttfFontId_, ttf_->family());
   renderer.registerTtfFont(ttfFontId_, ttf_.get());
-  ttfPointSize_ = size;
+  ttfSizeEighths_ = size;
   readerBundledAllo_ = true;
-  LOG_DBG("SDFS", "Reader font: bundled Allo @ %upt (id %d)", size, ttfFontId_);
+  LOG_DBG("SDFS", "Reader font: bundled Allo @ %u/8pt (id %d)", size, ttfFontId_);
 }
 
 bool SdCardFontSystem::buildUiTtf(GfxRenderer& renderer) {
@@ -1116,6 +1118,10 @@ bool SdCardFontSystem::buildUiTtf(GfxRenderer& renderer) {
     }
     if (!ok) return false;
     font->setGlyphLoadFailureFlag(&uiTtfFailed_);
+#if CROSSPOINT_GRAY_UI_4TONE
+    // PSRAM arenas: keep UI glyphs warm across screens. X4 Pro only for now.
+    font->setKeepResident(true);
+#endif
     if (!font->build(" ") || uiTtfFailed()) return false;
     uiTtf_[i] = std::move(font);
   }
@@ -1156,6 +1162,9 @@ void SdCardFontSystem::buildUiMediumTtf(GfxRenderer& renderer, const size_t inde
       static_cast<uint8_t>(10.0f * face.designPx / 15.0f * BoardConfig::DEFAULT_DEVICE.uiScale + 0.5f);
   if (!font->load(scaledUiPointSize(points), /*twoBit=*/true, kGlyphCacheBytes, kMaxGlyphs)) return;
   font->setGlyphLoadFailureFlag(&uiTtfFailed_);
+#if CROSSPOINT_GRAY_UI_4TONE
+  font->setKeepResident(true);  // as the UI faces (buildUiTtf)
+#endif
   if (!font->build(" ") || uiTtfFailed()) return;
   uiMediumTtf_[index] = std::move(font);
   renderer.removeFont(face.fontId);
@@ -1238,7 +1247,7 @@ void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
     if (!ok) continue;
     LOG_DBG("SDFS", "TTF UI fallback @%upt loaded (heap free %u)", size, (unsigned)ESP.getFreeHeap());
     // Separate reader and UI identities even when their point sizes match.
-    const int id = computeTtfFontId(ttfFamily_.c_str(), contentKey, size, /*uiFallback=*/true);
+    const int id = computeTtfFontId(ttfFamily_.c_str(), contentKey, size * 8, /*uiFallback=*/true);
     renderer.insertFont(id, f->family());
     renderer.registerTtfFont(id, f.get());
     renderer.setFallbackFont(ui.fontId, id);
@@ -1250,11 +1259,11 @@ void SdCardFontSystem::setupTtfUiFallbacks(GfxRenderer& renderer) {
 void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRenderer& renderer,
                                      const bool registryWasDirty, const bool setupFallbacks) {
   // Keep sizes inherited from other families within the selectable vector range.
-  snapFontPointSizeTo(std::clamp(SETTINGS.fontPointSize, MIN_VECTOR_READER_POINT_SIZE, MAX_VECTOR_READER_POINT_SIZE));
-  const uint8_t size = SETTINGS.fontPointSize;
+  snapFontSizeTo(vectorReaderSizeEighths(SETTINGS.fontSizeEighths));
+  const uint16_t size = SETTINGS.fontSizeEighths;
 
   // Already loaded, same family + size, and disk unchanged → nothing to do.
-  if (!registryWasDirty && ttf_ && ttfFamily_ == family.name && ttfPointSize_ == size) return;
+  if (!registryWasDirty && ttf_ && ttfFamily_ == family.name && ttfSizeEighths_ == size) return;
 
   // Reader-face glyph-cache budget (used by both the resize fast path and the
   // full load below): the default 32 KB holds ~90 CJK glyphs, but a CJK page
@@ -1276,12 +1285,12 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
     clearTtfVariants(renderer);  // their ids derive from the old reader size
     renderer.unregisterTtfFont(ttfFontId_);
     renderer.removeFont(ttfFontId_);
-    if (ttf_->load(size, /*twoBit=*/true, cacheBytes, maxGlyphs)) {
+    if (ttf_->load(size / 8.0f, /*twoBit=*/true, cacheBytes, maxGlyphs)) {
       ttf_->build(" ");
       ttfFontId_ = computeTtfFontId(family.name.c_str(), ttf_->contentKey(), size);
       renderer.insertFont(ttfFontId_, ttf_->family());
       renderer.registerTtfFont(ttfFontId_, ttf_.get());
-      ttfPointSize_ = size;
+      ttfSizeEighths_ = size;
       return;
     }
     // Resize failed: fall through to a clean full reload.
@@ -1315,7 +1324,7 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
   }
   ttf_->setTextWeight(SETTINGS.readerTextWeight);
   addTtfSources(*ttf_, ttfSources_);
-  const bool ok = ttf_->load(size, /*twoBit=*/true, cacheBytes, maxGlyphs);
+  const bool ok = ttf_->load(size / 8.0f, /*twoBit=*/true, cacheBytes, maxGlyphs);
   if (!ok) {
     // init failure is ambiguous (corrupt font vs. transient OOM inside
     // FreeType): keep the selection and retry next ensureLoaded() rather than
@@ -1333,11 +1342,11 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
   renderer.insertFont(ttfFontId_, ttf_->family());
   renderer.registerTtfFont(ttfFontId_, ttf_.get());
   ttfFamily_ = family.name;
-  ttfPointSize_ = size;
+  ttfSizeEighths_ = size;
   LOG_DBG("SDFS", "Reader TTF face loaded (heap free %u, max block %u)", (unsigned)ESP.getFreeHeap(),
           (unsigned)ESP.getMaxAllocHeap());
   if (setupFallbacks) setupTtfUiFallbacks(renderer);
-  LOG_DBG("SDFS", "Loaded TTF font: %s @ %upt (id %d)", family.name.c_str(), size, ttfFontId_);
+  LOG_DBG("SDFS", "Loaded TTF font: %s @ %u/8pt (id %d)", family.name.c_str(), size, ttfFontId_);
 }
 
 #endif  // CROSSPOINT_VECTOR_FONTS

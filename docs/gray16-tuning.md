@@ -5,10 +5,10 @@ The gray UI (`CROSSPOINT_GRAY_UI`) shows every screen except book pages as a
 to be measured on the glass. This page explains the table, the serial commands
 that change it on a running device, and how to run a tuning session.
 
-It has been done for one device: the Metalio E-Ink4-Plus. The gray UI is
-compiled only for that board, and the numbers in `kGrayUiLevels`
-(`lib/GfxRenderer/GfxRenderer.cpp`) are that panel's. Another panel needs its
-own driver support in the SDK and its own session.
+It has been done for one device: the Metalio E-Ink4-Plus. The numbers in
+`kGrayUiLevels` (`lib/GfxRenderer/GfxRenderer.cpp`) are that panel's. Another
+panel needs its own driver support in the SDK and its own session. The readers with
+three or four tones do not use this table (see `eink-refresh.md`).
 
 ## Where 16 levels are used
 
@@ -45,7 +45,10 @@ Level 0 holds three settings for the whole table:
 | third | 1 draws new ink while old ink clears, both ending together; 0 draws only after the clearing has ended |
 
 A pixel that changes is cleared to white and then driven to its new level. A
-gray pixel that does not change is not driven.
+gray pixel that does not change is not driven. While a menu, sheet or the control
+panel is over a book page, and when it closes, the black top-up is left out too, so
+the text it dims does not get heavier than the text it covers. Both top-ups are left
+out of the frame that finishes a quick one, which gave them already.
 
 One exception, for a black pixel that turns into a gray. If that gray's `black`
 number is as high as or higher than the `black` number of level 15, the pixel

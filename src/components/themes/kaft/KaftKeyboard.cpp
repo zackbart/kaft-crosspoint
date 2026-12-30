@@ -23,7 +23,6 @@ constexpr int KEY_RADIUS = 8;     // design px
 constexpr int PANEL_PADDING = 8;  // design px
 constexpr int ICON_SIZE = 18;     // design px, shift and backspace glyphs
 constexpr int BORDER = 2;         // design px, active shift and mode keys
-constexpr int PANEL_LEVEL = KaftShade::PLACEHOLDER;  // surface/placeholder on paper
 constexpr int CHAR_FONT = UI_KEY_FONT_ID;    // Allo Medium 20 px
 constexpr int CONTROL_FONT = UI_10_FONT_ID;  // Allo 15 px; drawn bold for the design's SemiBold
 
@@ -195,7 +194,7 @@ void KaftTheme::drawKeyboard(const GfxRenderer& renderer, const fui::Rect& panel
   const int border = designToLogical(renderer, BORDER);
   const int columns = columnCount(*spec.layout);
 
-  kaftGrayFill(renderer, pan.x, pan.y, pan.width, pan.height, PANEL_LEVEL);
+  kaftGrayFill(renderer, pan.x, pan.y, pan.width, pan.height, KaftShade::placeholder());
   const Grid grid{pan.x + pad, pan.y + pad, pan.width - 2 * pad, rowH, gap, columns};
 
   int flatIndex = 0;
@@ -249,12 +248,30 @@ void KaftTheme::drawTextField(const GfxRenderer& renderer, const Rect rect, cons
   drawRing(renderer, rect, designToLogical(renderer, KEY_RADIUS), designToLogical(renderer, BORDER));
 }
 
-// The 40 design px clear button: surface/placeholder plate, r 8, with the 24 px clear icon centred.
+// The 24 design px clear icon, centred in its 40 px touch target (Figma 460:78162).
 void KaftTheme::drawTextFieldClear(const GfxRenderer& renderer, const Rect button) const {
-  kaftPlate(renderer, button, designToLogical(renderer, KEY_RADIUS), true, true, false);
   const int icon = designToLogical(renderer, 24);
   drawMaskArt(renderer, icon_k_clear, KAFT_ICON_SRC, button.x + (button.width - icon) / 2,
               button.y + (button.height - icon) / 2, icon, true);
+}
+
+// 24 design px radio mark and its label, as on Kaft for KOReader. Button focus is an ink plate.
+void KaftTheme::drawTextFieldCheckbox(const GfxRenderer& renderer, const Rect row, const char* label,
+                                      const bool checked, const bool selected) const {
+  const int font = UI_10_FONT_ID;
+  const int icon = designToLogical(renderer, 24);
+  const int textX = row.x + designToLogical(renderer, 36);
+  const std::string line = renderer.truncatedText(font, label, row.x + row.width - textX, EpdFontFamily::BOLD);
+  if (selected) {
+    const int pad = designToLogical(renderer, 8);
+    const int width = textX - row.x + renderer.getTextWidth(font, line.c_str(), EpdFontFamily::BOLD) + 2 * pad;
+    renderer.fillRoundedRect(row.x - pad, row.y, width, row.height, designToLogical(renderer, KEY_RADIUS),
+                             Color::Black);
+  }
+  drawMaskArt(renderer, checked ? icon_k_radioChecked : icon_k_radioUnchecked, KAFT_ICON_SRC, row.x,
+              row.y + (row.height - icon) / 2, icon, !selected);
+  renderer.drawText(font, textX, row.y + (row.height - renderer.getLineHeight(font)) / 2, line.c_str(), !selected,
+                    EpdFontFamily::BOLD);
 }
 
 // Allo Regular 14 in text/secondary, centred in the band above the keys.

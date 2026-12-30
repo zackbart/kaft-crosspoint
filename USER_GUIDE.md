@@ -15,8 +15,15 @@ the screen:
 
 Unread and Finished show covers as a list or a grid: Settings > Library.
 
-Press and hold a book to mark it as finished or unread, see its details or
-remove it from the device.
+The books of a series stand together as one stack. The number next to the name
+says how many are on that shelf. Tap it to see every book of the series in order.
+
+Press and hold a book to mark it as finished or unread, add it to a series,
+hide it, see its details or remove it from the device. Hidden books are listed
+in Settings > Library > Hidden books.
+
+In the details, tap Title to change how the book is named on this device, or
+Book in series to set its number. An empty title brings back the book's own.
 
 The icons at the top open the light controls, Add books and Settings.
 
@@ -24,7 +31,7 @@ The icons at the top open the light controls, Add books and Settings.
 
 Copy `.epub` files to the memory card with a computer, or use Add books to send
 them over Wi-Fi from a browser, from Calibre, or from an OPDS catalog. New
-books show up under Unread.
+books show up under Unread. Hold an OPDS server in the list to change it.
 
 ## Reading
 
@@ -44,12 +51,13 @@ Open the menu to change how the book looks or to move around in it. Settings
 that change the page, like the font, text size or margins, open over the book,
 so you see the result as you change it.
 
-- **Font** has the typeface, size, weight, smooth text edges and focus reading.
-- **Spacing & layout** has line height, spacing, indents, alignment and
+- **Font** has the typeface, size, weight, word and letter spacing, and focus
+  reading.
+- **Spacing & layout** has line height, paragraph spacing, indents, alignment and
   margins.
 - **Navigation** has the chapters and Go to %.
-- **Advanced settings** has the status bar, pictures, the dictionary and page
-  turning.
+- **Advanced settings** has the status bar, page turning, side swipes and the
+  dictionary.
 
 ## Fonts
 
@@ -59,31 +67,49 @@ files to a `fonts` folder on the memory card. Variable fonts work too. See
 
 ## Light
 
-Tap the sun to open the light controls for brightness and warmth. Auto warmth
+Tap the sun to open the light controls for brightness and warmth. At 0%
+brightness the light is off. Auto warmth
 makes the light warmer in the evening on a schedule you set: Settings >
 Display > Auto warmth. It needs the clock, which is set when the device
-connects to Wi-Fi.
+connects to Wi-Fi, or by hand in Settings > System > Clock > Date and time.
+
+While you read, swipe up or down on the left side of the page for brightness, or
+on the right side for warmth if auto warmth is off. To turn this off: reader
+menu > Advanced settings > Side swipes.
 
 ## Sleep
 
 The device sleeps after a while without use, or when you press the power
-button. It shows the cover of your book while it sleeps. To show something else, go to Settings > Display > Sleep screen.
+button. It shows the cover of your book while it sleeps. In Settings >
+Display > Sleep screen you can choose a clock, your own picture or the page you
+were on instead. The clock uses a little more battery. For your own picture, tap
+Choose picture and pick a BMP, JPG or PNG on the memory card. Pick one in a folder
+called `sleep` to see a random picture from that folder each time.
 
 ## Settings
 
-- **System**: language, keyboards, clock, updates and about.
+- **Library**: how books are shown, the folder your books are in, hidden books
+  and refreshing the library. When you pick a folder, tap its name to choose it
+  or the triangle to look inside.
+- **Wi-Fi**, **Bluetooth**, **Progress sync** and **Plugins** each have their own
+  row in Settings.
 - **Display**: auto warmth, interface font and text size, battery, sleep,
   screen refresh and screen offset. Use Screen offset when the screen is not
   centered in its case: move each edge until it lines up.
 - **Controls**: what each button does, including the power button, and
   vibration.
-- **Library**: book details and refreshing the library.
-- **Connectivity**: Wi-Fi, Bluetooth page turners, reading sync, OPDS catalogs
-  and plugins.
+- **System**: language, keyboards, clock, updates and about.
+
+## Progress sync
+
+On the first upgrade from 1.1, Kaft switches Document matching to Binary.
+This lets the same book sync across readers even if the files have different
+names. Choose the same method on your other readers. You can switch back to
+Filename under Settings > Progress sync.
 
 ## Updates
 
-Settings > System > Check for updates looks for a new Kaft release over Wi-Fi.
+Settings > System > Check for updates checks [this fork's releases](docs/fork-updates.md) over Wi-Fi.
 
 ## When something goes wrong
 

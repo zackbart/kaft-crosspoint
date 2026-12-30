@@ -99,14 +99,27 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
 void kaftPlate(const GfxRenderer& r, const Rect& rc, int radius, bool left, bool right, bool dark);
 // A flat rectangle at a panel gray level (0 paper .. 15 ink); a light dither
 // where the frame has no grays (KaftList.cpp).
-void kaftGrayFill(const GfxRenderer& r, int x, int y, int w, int h, int level);
+// `extraPx` panel px are added to a line's thickness.
+void kaftGrayFill(const GfxRenderer& r, int x, int y, int w, int h, int level, int extraPx = 0);
+// A progress bar: rounded outer ends, black up to `fillW`, track gray after it (KaftStatusBar.cpp). The
+// fill's end is round, or straight where chapter marks cut the bar.
+void kaftProgressBar(const GfxRenderer& r, const Rect& bar, int fillW, bool straightEnd = false);
 // Tone curve for cover art on the panel (KaftLibrary.cpp): GfxRenderer::remapGray table.
 const uint8_t* kaftCoverToneLut();
 // A book cover in `box`: the thumb at `coverPath` for Art, else a placeholder (KaftList.cpp).
 void kaftBookCover(const GfxRenderer& r, const Rect& box, BaseTheme::ListRowSpec::Cover cover, const char* coverPath);
+// The row's cover in `box`; for a series, its first books' covers stacked in it, each `step` design px
+// from the one behind it across and half as much again down.
+void kaftRowCover(const GfxRenderer& r, const Rect& box, const BaseTheme::ListRowSpec& spec, int step);
+// A number in a black circle (a pill once it is wider), centred on cy, and its width.
+int kaftCountBadgeWidth(const GfxRenderer& r, int count);
+void kaftCountBadge(const GfxRenderer& r, int count, int x, int cy);
+// Scroll indicator (KaftList.cpp): a rounded thumb without a track, 4 design px wide, its right edge
+// 4 design px inside `right`. It moves between `top` and `top + height`.
+void kaftScrollThumb(const GfxRenderer& r, int right, int top, int height, int count, int visible, int first);
 // Sync result block: icon, title, description lines and a secondary button. Returns its height.
 int kaftSyncBlock(const GfxRenderer& r, const Rect& area, UIIcon icon, const char* title, const char* const* lines,
-                  int lineCount, const char* buttonLabel, bool focused, Rect& button);
+                  int lineCount, const char* buttonLabel, bool focused, bool divider, Rect& button);
 
 class KaftTheme : public BaseTheme {
  public:
@@ -135,6 +148,7 @@ class KaftTheme : public BaseTheme {
   // Centre of the header status row, between the battery and the radios (KaftStatusBar.cpp).
   Rect statusLineSlot(const GfxRenderer& renderer) const override;
   int statusLineFont() const override;
+  void redrawStatusLineIcon(const GfxRenderer& renderer) const override;
   int navBarHeight(const GfxRenderer& renderer) const override;
   void drawHeaderStatusRow(const GfxRenderer& renderer, const freeink::ui::Rect& band) const override;
   // Figma "Header" (KaftHeader.cpp) and "List Item" (KaftList.cpp).
@@ -175,16 +189,20 @@ class KaftTheme : public BaseTheme {
   int listCoverThumbHeight(const GfxRenderer& renderer) const override;
   // Figma "Library - grid" (KaftLibrary.cpp).
   bool hasBookGrid() const override { return true; }
-  int bookGridPageSize(const GfxRenderer& renderer, const Rect& area) const override;
-  Rect bookGridCell(const GfxRenderer& renderer, const Rect& area, int slot) const override;
+  int bookGridPageSize(const GfxRenderer& renderer, const Rect& area, bool valueLine) const override;
+  Rect bookGridCell(const GfxRenderer& renderer, const Rect& area, int slot, bool valueLine) const override;
   int bookGridThumbHeight(const GfxRenderer& renderer, const Rect& area) const override;
   void drawBookGridCell(const GfxRenderer& renderer, const Rect& cell, const ListRowSpec& spec,
                         bool highlight) const override;
   void drawRowListRow(const GfxRenderer& renderer, const Rect& row, const ListRowSpec& spec,
                       bool highlight) const override;
+  Rect rowListSegmentRect(const GfxRenderer& renderer, const Rect& row, int index, int count) const override;
+  Rect rowListIntoRect(const GfxRenderer& renderer, const Rect& row) const override;
+  void drawRowListScroll(const GfxRenderer& renderer, const Rect& area, int count, int visible,
+                         int first) const override;
   void drawRowPager(const GfxRenderer& renderer, const Rect& rect, const char* text, bool prevEnabled,
                     bool nextEnabled) const override;
-  void drawButtonDevice(const GfxRenderer& renderer, const Rect& area) const override;
+  void drawButtonDevice(GfxRenderer& renderer, const Rect& area, const char* title, const char* body) const override;
   void drawWideButton(const GfxRenderer& renderer, const Rect& rect, const char* label, bool pressed) const override;
   void drawStrongButton(const GfxRenderer& renderer, const Rect& rect, const char* label) const override;
   // Figma "Frontlight panel" (KaftControlCenter.cpp).
@@ -205,6 +223,8 @@ class KaftTheme : public BaseTheme {
   void drawTextField(const GfxRenderer& renderer, Rect rect, int textWidth, bool cursorMode = false,
                      int contentStartX = 0, int contentWidth = 0) const override;
   void drawTextFieldClear(const GfxRenderer& renderer, Rect button) const override;
+  void drawTextFieldCheckbox(const GfxRenderer& renderer, Rect row, const char* label, bool checked,
+                             bool selected) const override;
   void drawKeyboardHint(const GfxRenderer& renderer, Rect band, const char* text) const override;
   int keyboardPanelHeight(const GfxRenderer& renderer, int rows) const override;
   void drawKeyboard(const GfxRenderer& renderer, const freeink::ui::Rect& panel, const KeyboardDrawSpec& spec,

@@ -10,16 +10,16 @@
 #include <VectorFontSupport.h>
 
 #include <algorithm>
+#include <utility>
 
 #include "Activity.h"
 #include "CrossPointSettings.h"
 #include "HapticFeedback.h"
-#include "OpdsServerStore.h"
 #include "SdCardFontSystem.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
-#include "browser/OpdsBookBrowserActivity.h"
 #include "components/HeaderBackTapTarget.h"
+#include "components/OptionPopup.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "home/CrashActivity.h"
@@ -37,6 +37,10 @@
 #include "util/FullScreenMessageActivity.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
+
+namespace {
+constexpr char CONTROL_PANEL[] = "FrontlightPanel";
+}
 
 ActivityManager::ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
@@ -81,12 +85,25 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 
 void ActivityManager::renderTaskLoop() {
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    const uint32_t wakes = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#if CROSSPOINT_GRAY_UI
+    // Read after the wake: a render that comes in between has its own wake.
+    const bool settleOnly = settleRequested.exchange(false) && wakes == 1;
+#else
+    (void)wakes;
+#endif
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
+#if CROSSPOINT_GRAY_UI
+      if (settleOnly) {
+        // Checked again: a frame shown since the request starts the wait anew.
+        if (renderer.softEdgesDue(millis())) renderer.settleSoftEdges();
+        continue;
+      }
+#endif
       // Night mode is a global output polarity applied to every activity.
       // The sleep screen forces normal polarity itself (SleepActivity).
       display.setInverted(SETTINGS.screenInverted != 0);
@@ -98,6 +115,8 @@ void ActivityManager::renderTaskLoop() {
       // Frames this render shows go out as 16-level images.
       const bool grayFrame = currentActivity->wantsGrayFrame() && renderer.beginGrayFrame();
 #endif
+      const bool sheetReplaced = OptionPopup::beginFrame();
+      if (std::exchange(redrawUnderSheet, false) || sheetReplaced) drawUnderSheet(lock);
       NavTabBar::beginFrame();
       currentActivity->render(std::move(lock));
 #if CROSSPOINT_GRAY_UI
@@ -115,6 +134,20 @@ void ActivityManager::renderTaskLoop() {
       xTaskNotify(waiter, 1, eIncrement);
     }
   }
+}
+
+// Draws the screen into the framebuffer without its sheet and without a refresh. Under the control
+// panel that is the screen below it; else the current one, whose render then adds the sheet.
+void ActivityManager::drawUnderSheet(RenderLock& lock) {
+  const bool underPanel = currentActivity->name == CONTROL_PANEL;
+  if (underPanel && stackActivities.empty()) return;
+  Activity& screen = underPanel ? *stackActivities.back() : *currentActivity;
+  OptionPopup::setHidden(true);
+  renderer.holdDisplay(true);
+  screen.render(std::move(lock));
+  renderer.holdDisplay(false);
+  OptionPopup::setHidden(false);
+  if (underPanel) HeaderBackTapTarget::clear();  // the header below takes no taps
 }
 
 void ActivityManager::loop() {
@@ -142,8 +175,8 @@ void ActivityManager::loop() {
   }
 
 #if CROSSPOINT_GRAY_UI_4TONE
-  // Once scrolling has stopped, one clean frame clears what the no-flash
-  // scroll steps left behind.
+  // Once scrolling has stopped, one clean frame clears what scroll steps shown
+  // without a flash left behind. Not due while every step is a Direct frame.
   if (currentActivity && renderer.scrollSettleDue(millis())) {
     renderer.markSettleFrame();
     requestUpdate();
@@ -152,12 +185,14 @@ void ActivityManager::loop() {
 
   // Radio shutdown can defer a screen change after the outgoing activity has released its resources.
   if (currentActivity && pendingAction == PendingAction::None) {
-    if (!currentActivity->isHomeActivity() && mappedInput.wasHomeGesture()) {
+    if (mappedInput.wasHomeGesture()) {
       if (currentActivity->handleHomeGesture()) {
         return;
       }
-      goHome();
-      return;
+      if (!currentActivity->isHomeActivity()) {
+        goHome();
+        return;
+      }
     }
 
     // Tap-first control-center entry: a tap on the status-bar band of the
@@ -175,10 +210,10 @@ void ActivityManager::loop() {
       // The header back button shares this band; its taps stay Back.
       statusBarTap = mappedInput.wasScreenTapped(tx, ty) && ty < 44 && !HeaderBackTapTarget::contains(tx, ty);
     }
-    if (mappedInput.hasTouch() && currentActivity->name != "FrontlightPanel" &&
+    if (mappedInput.hasTouch() && currentActivity->name != CONTROL_PANEL &&
         (statusBarTap || mappedInput.wasLightPanelGesture())) {
       if (statusBarTap) haptic_feedback::touchAction();  // the swipe-down gesture stays silent
-      pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
+      openControlPanel();
       return;
     }
 
@@ -230,6 +265,7 @@ void ActivityManager::loop() {
       ActivityResult pendingResult = std::move(currentActivity->result);
 
       // A missing book can pop the reader before it paints over the A4 splash.
+      const bool panelClosed = currentActivity->name == CONTROL_PANEL;
       const bool cleanHome = BoardConfig::isEegoA4() && stackActivities.empty() && currentActivity->isReaderActivity();
       exitActivity(lock);
       pendingAction = PendingAction::None;
@@ -244,6 +280,7 @@ void ActivityManager::loop() {
         currentActivity = std::move(stackActivities.back());
         stackActivities.pop_back();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
+        redrawUnderSheet = panelClosed && OptionPopup::anyOpen();
         // Handle result if necessary
         if (currentActivity->resultHandler) {
           LOG_DBG("ACT", "Handling result for popped activity");
@@ -254,10 +291,18 @@ void ActivityManager::loop() {
           lock.unlock();  // Handler may acquire its own lock
           handler(pendingResult);
         }
+        if (lock.ownsLock()) lock.unlock();  // restoreOverlay() takes it
 
         // Request an update to ensure the popped activity gets re-rendered
+        if (panelClosed) requestedUpdate = false;  // left by the panel: it would draw the screen twice
         if (pendingAction == PendingAction::None) {
-          requestUpdate();
+          if (panelClosed && currentActivity->restoreOverlay()) {
+            RenderLock flagLock;
+            redrawUnderSheet = false;                                    // nothing renders now
+            paintedVisit.store(screenVisit, std::memory_order_release);  // painted without the render task
+          } else {
+            requestUpdate();
+          }
         }
 
         // Handler may request another pending action, we will handle it in the next loop iteration
@@ -269,6 +314,7 @@ void ActivityManager::loop() {
       RenderLock lock;
 
       if (pendingAction == PendingAction::Replace || pendingAction == PendingAction::ReplaceForSleep) {
+        redrawUnderSheet = false;
         // Destroy the current activity
         exitActivity(lock);
         // Clear the stack
@@ -277,6 +323,10 @@ void ActivityManager::loop() {
           stackActivities.pop_back();
         }
       } else if (pendingAction == PendingAction::Push) {
+        if (pendingActivity->name == CONTROL_PANEL) {
+          currentActivity->hideOverlay(lock);
+          redrawUnderSheet = OptionPopup::anyOpen() || currentActivity->hasSelectionToolbar();
+        }
         // Move current activity to stack
         stackActivities.push_back(std::move(currentActivity));
         // The parent's header back rect must not route taps on the pushed
@@ -304,6 +354,13 @@ void ActivityManager::loop() {
       xTaskNotify(renderTaskHandle, 1, eIncrement);
     }
   }
+#if CROSSPOINT_GRAY_UI
+  // No tap to answer: draw the soft edges that quick frames left behind.
+  else if (renderTaskHandle && !settleRequested && renderer.softEdgesDue(millis())) {
+    settleRequested = true;
+    xTaskNotify(renderTaskHandle, 1, eIncrement);
+  }
+#endif
 }
 
 void ActivityManager::exitActivity(const RenderLock& lock) {
@@ -361,6 +418,16 @@ void ActivityManager::goToSettings(const SettingsSection openSection) {
   replaceActivity(std::make_unique<SettingsListActivity>(renderer, mappedInput, openSection));
 }
 
+void ActivityManager::goToClockSettings() {
+  auto activity = makeUniqueNoThrow<SettingsListActivity>(renderer, mappedInput, SettingsSection::General,
+                                                          /*openClock=*/true);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: settings activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+
 void ActivityManager::goToFileBrowser(std::string path) {
   replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
 }
@@ -375,13 +442,13 @@ void ActivityManager::goToLibrary() {
 }
 
 void ActivityManager::goToBrowser() {
-  const auto& servers = OPDS_STORE.getServers();
-  // Skip the server picker when there's only one server configured
-  if (servers.size() == 1) {
-    replaceActivity(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, servers[0]));
-  } else {
-    replaceActivity(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
+  // Always the list, also with one server: servers are added and edited there.
+  auto activity = makeUniqueNoThrow<OpdsServerListActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: OPDS server list");
+    return;
   }
+  replaceActivity(std::move(activity));
 }
 
 void ActivityManager::goToPlugins() {
@@ -410,8 +477,8 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
   }
 }
 
-bool ActivityManager::goToSleep(bool fromTimeout) {
-  auto sleep = std::make_unique<SleepActivity>(renderer, mappedInput, fromTimeout);
+bool ActivityManager::goToSleep() {
+  auto sleep = std::make_unique<SleepActivity>(renderer, mappedInput);
   auto* screen = sleep.get();
   replaceActivity(std::move(sleep));
   if (pendingAction == PendingAction::Replace) pendingAction = PendingAction::ReplaceForSleep;
@@ -469,6 +536,11 @@ void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   pendingAction = PendingAction::Push;
 }
 
+void ActivityManager::openControlPanel() {
+  if (currentActivity && currentActivity->name == CONTROL_PANEL) return;
+  pushActivity(std::make_unique<FrontlightPanelActivity>(renderer, mappedInput));
+}
+
 void ActivityManager::popActivity() {
   mappedInput.resetHomeButtonInput();
   NavTabBar::beginFrame();  // the bar belongs to the screen being left
@@ -481,6 +553,12 @@ void ActivityManager::popActivity() {
 }
 
 bool ActivityManager::preventAutoSleep() const { return currentActivity && currentActivity->preventAutoSleep(); }
+
+bool ActivityManager::resetHomeBelow() {
+  if (stackActivities.empty() || !stackActivities.back()->isHomeActivity()) return false;
+  stackActivities.back()->handleHomeGesture();
+  return true;
+}
 
 bool ActivityManager::requiresExclusiveStorageLoop() const {
   return currentActivity && currentActivity->requiresExclusiveStorageLoop();
@@ -536,6 +614,10 @@ bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
 }
 
 bool ActivityManager::handleForcedRefresh() { return currentActivity && currentActivity->handleForcedRefresh(); }
+
+void ActivityManager::usbStateChanged() {
+  if (currentActivity) currentActivity->onUsbStateChanged();
+}
 
 bool ActivityManager::skipLoopDelay() const { return currentActivity && currentActivity->skipLoopDelay(); }
 

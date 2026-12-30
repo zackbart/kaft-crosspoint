@@ -46,6 +46,7 @@ class ClipSelectionActivity final : public Activity {
   bool isReaderActivity() const override { return true; }
   // A themed selection (Kaft) paints flat grays; a page with pictures keeps the B/W path.
   bool wantsGrayFrame() const override;
+  bool hasSelectionToolbar() const override { return themedToolbar(); }
   bool handleHomeGesture() override;
 
   // The reader's status bar, drawn under the page (it shows when the toolbar sits at the top).
@@ -95,11 +96,17 @@ class ClipSelectionActivity final : public Activity {
   bool isWithinCurrentPageEndDwellSlop(int x, int y) const;
   void moveVertical(int direction);
   void selectIndex(int index);
+  bool continuesInNext(int index) const;
+  int wordStart(int index) const;
+  int wordEnd(int index) const;
+  void selectWholeWord(int index);
+  void dragSelectionTo(int index);
   void moveToPage(int pageOffset);
   void confirmSelection(ClippingResult::Action action = ClippingResult::Action::Clip);
   void loopButtons();
   bool handleButtons(uint8_t buttons);
   Rect handleRect(int index, bool start) const;
+  bool handleLeftOfCorner(int index, bool start) const;
   Rect actionRect() const;
   int selectionTop() const;
   int selectionBottom() const;

@@ -154,11 +154,12 @@ enum UIIcon {
   Bookmark,
   Usb,
   Blocks,
-  WifiSignal100,  // Wi-Fi network rows: signal strength (full, two bars, one bar)
+  WifiSignal100,  // Wi-Fi network rows: signal strength, strongest first (components/WifiSignal.h)
   WifiSignal66,
   WifiSignal33,
-  Lock,  // trailing mark of an encrypted network
-  Next,  // trailing right-pointing triangle
+  WifiSignal00,
+  Lock,    // trailing mark of an encrypted network
+  Next,    // trailing right-pointing triangle
   Badge1,  // Button mapping: numbered badge of a row
   Badge2,
   Badge3,
@@ -172,13 +173,15 @@ enum UIIcon {
   SettingsControls,
   SettingsLibrary,
   SettingsWifi,
+  SettingsBluetooth,
+  SettingsSync,
   FileFolder,  // file browser rows (Kaft: secondary-gray icons per file kind)
   FileBook,
   FileImage,
   FileFont,
   FileOther,
   KaftMark,      // the built-in font's mark in font lists (Kaft logo)
-  BookInSeries,  // Kaft: the indented "Book in series" row of Book details
+  BookInSeries,  // Kaft: an indented row that belongs to the one above, such as "Book in series"
   Globe,         // Kaft: the remote side of the sync result (other themes draw the book)
   NextTertiary,  // Kaft: the Next triangle in icon/tertiary, at the end of folder rows
   ClippingRow,   // Kaft: clippings list rows
@@ -354,7 +357,7 @@ class BaseTheme {
   virtual void drawSelectionToolbar(const GfxRenderer&, bool /*atTop*/, const SelectionTool* /*tools*/,
                                     int /*count*/) const {}
   // `above`: the handle sits above-left or above-right of the word it marks (the start), else below.
-  // `leftOfWord`: it sits at the word's left edge, else at its right edge.
+  // `leftOfWord`: it hangs to the left of the corner it marks, else to the right.
   virtual void drawSelectionTeardrop(const GfxRenderer&, Rect /*rect*/, bool /*above*/, bool /*leftOfWord*/) const {}
   virtual int selectionHandleSize(const GfxRenderer&) const { return 0; }
   // Highlight over a run of words. Gray frames darken the paper by the design's 30% overlay.
@@ -370,12 +373,18 @@ class BaseTheme {
     int bookPageCount = 0;  // 0 = unknown
     // The page's overlay gray pass redraws the bar to lighten its track.
     bool overlayGrayTrack = false;
+    // That pass has a flat gray for it, the one menus use (GfxRenderer::OverlayGray::Flat).
+    bool overlayFlatGray = false;
+    // Shown after the title, which is then the book's name (util/BookChapterTitle.h). Not owned.
+    const std::string* titleChapter = nullptr;
   };
   virtual void drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage,
                              const int pageCount, std::string title, const int paddingBottom = 0,
                              const int textYOffset = 0, const bool fillMargin = true,
                              const bool isPageBookmarked = false, const bool pageCountEstimated = false,
                              const StatusBarExtras* extras = nullptr) const;
+  // The status bar's percentage: of the chapter or of the book.
+  static int statusBarPercent(bool ofChapter, float bookProgress, int currentPage, int pageCount);
   // Height the reader's status bar takes: a text row, a progress bar of
   // `barPx` (0 = none), or both.
   virtual int statusBarReserve(bool textLane, int barPx) const;
@@ -391,6 +400,8 @@ class BaseTheme {
   // message replaces the clock, and its font. An empty rect: the theme has none (pill fallback).
   virtual Rect statusLineSlot(const GfxRenderer&) const { return Rect{}; }
   virtual int statusLineFont() const { return 0; }
+  // Redraws the header row's Wi-Fi icon in its current state, after a status line was painted in that row.
+  virtual void redrawStatusLineIcon(const GfxRenderer&) const {}
   // Logical pixels of the bottom tab bar (NavTabBar), 0 = the theme has none.
   virtual int navBarHeight(const GfxRenderer&) const { return 0; }
   virtual void drawHeaderStatusRow(const GfxRenderer&, const freeink::ui::Rect&) const {}
@@ -575,6 +586,7 @@ class BaseTheme {
     enum class Mode : uint8_t { Stack, NothingReading, Welcome };
     Mode mode = Mode::Stack;
     const RecentBook* front = nullptr;
+    const char* title = nullptr;  // the front book's title as shown
     // Neighbours in the carousel, nearest first, drawn faded behind the front:
     // later books peek out on the right, earlier ones on the left.
     const RecentBook* right[2] = {};
@@ -583,6 +595,8 @@ class BaseTheme {
     int leftCount = 0;
     int progress = -1;                    // front book percent, -1 unknown
     const char* progressText = nullptr;   // caption under the author, or null
+    // In place of the front book's author: its series and the author, or null.
+    const char* byline = nullptr;
   };
   struct ReadingShelfLayout {
     Rect open;     // the whole shelf: a tap opens the front book...
@@ -608,17 +622,21 @@ class BaseTheme {
     File,
     SdCard,
     Image,
-    Error,       // x in a circle
+    Error,  // x in a circle
     Wifi,
     WifiFailed,  // wifi fan in a diamond with a gap
     Lock,
-    Sync,        // two arrows
+    Sync,  // two arrows
     Cloud,
     List,
     Plugins,     // 2x2 grid
     Settings,    // gear
     CrossPoint,  // the CrossPoint sync logo
     Usb,
+    KaftLogo,  // the Kaft logo
+    Refresh,   // two arrows in a circle (updating)
+    Clock,
+    Button,  // a round button (Button mapping)
     None
   };
   // `lead` is an optional line between the title and the body (15 px, primary ink); `reserveBelow`
@@ -640,7 +658,7 @@ class BaseTheme {
     uint8_t descriptionLines = 2;       // wrap limit; 1 truncates instead
     UIIcon trailingIcon = UIIcon::None;  // right edge, before the value (e.g. a lock)
     bool valueMedium = false;            // value in Figma label/medium (UI_VALUE_FONT_ID)
-    bool divider = true;                 // the line under the row (the last row of a list may drop it)
+    bool divider = true;                 // the line under the row (not under the last row of a list)
     bool muted = false;                  // title and value in the secondary gray (a fixed, locked row)
     bool toggle = false;                 // an on/off switch at the right edge
     bool toggleOn = false;
@@ -649,15 +667,34 @@ class BaseTheme {
     enum class Cover : uint8_t { None, Pending, Missing, Art };
     Cover cover = Cover::None;
     const char* coverPath = nullptr;
+    // A series: the covers of its second and third book behind `cover` (None:
+    // the series has no such book), and how many books the row stands for.
+    static constexpr int STACK_BEHIND = 2;
+    struct StackCover {
+      Cover cover = Cover::None;
+      const char* path = nullptr;
+    };
+    bool stacked = false;
+    StackCover behind[STACK_BEHIND];
+    int count = 0;  // in a black badge by the title; 0 = none
+    // Joined choices in place of the title, such as Light | Dark. The row needs an icon.
+    static constexpr int MAX_SEGMENTS = 3;
+    const char* segments[MAX_SEGMENTS] = {};
+    int segmentCount = 0;
+    int segmentCurrent = -1;
+    bool into = false;  // a cell at the right edge with its own tap, which goes into the folder
   };
   // Height to make list cover thumbs at (as readingShelfThumbHeight); 0 = no covers.
   virtual int listCoverThumbHeight(const GfxRenderer&) const { return 0; }
   // Book grid (the Library's grid view): books per page in `area` (0 = no
   // grid), the cell of page slot `slot`, the thumb height its covers need,
-  // and one cell (ListRowSpec title, description = author, cover).
+  // and one cell (ListRowSpec title, description = author, cover). With
+  // `valueLine`, cells have a third line for the value (a book's read state).
   virtual bool hasBookGrid() const { return false; }
-  virtual int bookGridPageSize(const GfxRenderer&, const Rect& /*area*/) const { return 0; }
-  virtual Rect bookGridCell(const GfxRenderer&, const Rect& /*area*/, int /*slot*/) const { return Rect(); }
+  virtual int bookGridPageSize(const GfxRenderer&, const Rect& /*area*/, bool /*valueLine*/) const { return 0; }
+  virtual Rect bookGridCell(const GfxRenderer&, const Rect& /*area*/, int /*slot*/, bool /*valueLine*/) const {
+    return Rect();
+  }
   virtual int bookGridThumbHeight(const GfxRenderer&, const Rect& /*area*/) const { return 0; }
   virtual void drawBookGridCell(const GfxRenderer&, const Rect& /*cell*/, const ListRowSpec&, bool /*highlight*/) const {}
   virtual bool hasRowList() const { return false; }
@@ -667,11 +704,21 @@ class BaseTheme {
   virtual int rowListHeadingHeight(const GfxRenderer&) const { return 0; }
   // `highlight` paints the focus plate. `row` includes the heading band, if any.
   virtual void drawRowListRow(const GfxRenderer&, const Rect& /*row*/, const ListRowSpec&, bool /*highlight*/) const {}
-  // Button mapping: the device drawing with its numbered badges, centred in `area`.
+  // Tap areas inside a row: choice `index` of its segments, and its `into` cell.
+  virtual Rect rowListSegmentRect(const GfxRenderer&, const Rect& /*row*/, int /*index*/, int /*count*/) const {
+    return Rect();
+  }
+  virtual Rect rowListIntoRect(const GfxRenderer&, const Rect& /*row*/) const { return Rect(); }
+  // Scroll indicator over the rows in `area`: `visible` of `count` rows are shown, from row `first`.
+  virtual void drawRowListScroll(const GfxRenderer&, const Rect& /*area*/, int /*count*/, int /*visible*/,
+                                 int /*first*/) const {}
   // Bottom pager of a paged full-screen list: chevrons and "Page x of y".
   virtual void drawRowPager(const GfxRenderer&, const Rect& /*rect*/, const char* /*text*/, bool /*prevEnabled*/,
                             bool /*nextEnabled*/) const {}
-  virtual void drawButtonDevice(const GfxRenderer&, const Rect& /*area*/) const {}
+  // Button mapping, above the rows: the device drawing with its numbered badges (a button icon on boards
+  // without a drawing), then `title` and `body` (either may be null), centred in `area`.
+  virtual void drawButtonDevice(GfxRenderer&, const Rect& /*area*/, const char* /*title*/, const char* /*body*/) const {
+  }
   // A full-width action button under a list (e.g. System > Check for updates).
   virtual void drawWideButton(const GfxRenderer& renderer, const Rect& rect, const char* label, bool pressed) const;
   // The solid (fill/strong) button of a message screen's bottom band; Base draws the wide button.
@@ -683,6 +730,9 @@ class BaseTheme {
                              int contentStartX = 0, int contentWidth = 0) const;
   // Keyboard screen (Kaft): the clear button's plate and icon in `button`, and the hint in the band above the keys.
   virtual void drawTextFieldClear(const GfxRenderer&, Rect /*button*/) const {}
+  // Kaft: the Show password checkbox row under a password field; `selected` is button focus.
+  virtual void drawTextFieldCheckbox(const GfxRenderer&, Rect /*row*/, const char* /*label*/, bool /*checked*/,
+                                     bool /*selected*/) const {}
   virtual void drawKeyboardHint(const GfxRenderer&, Rect /*band*/, const char* /*text*/) const {}
   virtual bool showsFileIcons() const { return false; }
   // Thumb generation height for home covers; 0 means use metrics.homeCoverHeight.

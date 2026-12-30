@@ -25,7 +25,6 @@ namespace {
 constexpr int TITLE_FONT = UI_12_FONT_ID;
 constexpr int PILL_FONT = UI_10_FONT_ID;  // Medium 14 as bold, like the status bar
 constexpr auto BOLD = EpdFontFamily::BOLD;
-constexpr int DIVIDER_LEVEL = KaftShade::DIVIDER;  // border/subtle
 constexpr int VALUE_LEVEL = KaftShade::SECONDARY;  // text/secondary
 int D(const GfxRenderer& r, const int px) { return designToLogical(r, px); }
 
@@ -59,7 +58,7 @@ Band drawBand(const KaftTheme& theme, const GfxRenderer& r, const Rect& rect, co
 
   const int bottom = rect.y + rect.height;
   const int divider = D(r, 1);
-  if (withDivider) kaftGrayFill(r, rect.x, bottom - divider, rect.width, divider, DIVIDER_LEVEL);
+  if (withDivider) kaftGrayFill(r, rect.x, bottom - divider, rect.width, divider, KaftShade::DIVIDER);
   const int height = D(r, CONTENT);
   return Band{rect.x + left + D(r, 16), rect.x + rect.width - right - D(r, 8),
               bottom - divider - D(r, padDesign) - D(r, belowDesign) - height, height};
@@ -150,11 +149,16 @@ void KaftTheme::drawHeader(const GfxRenderer& renderer, Rect rect, const char* t
 // design px from the edge like the row values below it.
 void KaftTheme::drawValueHeader(const GfxRenderer& r, Rect rect, const char* title, const char* value) const {
   const Band band = drawBand(*this, r, rect, 0, true, 8);
-  const int w = r.getTextWidth(UI_HEADING_FONT_ID, value, BOLD);
+  // A long value (a network name) is cut so the title stays whole, but keeps at least a third of the row.
+  const int titleX = gpio.hasTouch() ? band.x0 + D(r, 36) : band.x0;  // as drawBackBox
+  const int row = band.x1 - D(r, 8) - titleX;
+  const int room = std::max(row / 3, row - r.getTextWidth(TITLE_FONT, title, BOLD) - D(r, 8));
+  const std::string shown = r.truncatedText(UI_HEADING_FONT_ID, value, room, BOLD);
+  const int w = r.getTextWidth(UI_HEADING_FONT_ID, shown.c_str(), BOLD);
   const int h = r.getLineHeight(UI_HEADING_FONT_ID);
   const int x = band.x1 - D(r, 8) - w;
   const int y = band.top + (band.height - h) / 2;
-  r.drawText(UI_HEADING_FONT_ID, x, y, value, true, BOLD);
+  r.drawText(UI_HEADING_FONT_ID, x, y, shown.c_str(), true, BOLD);
 #if CROSSPOINT_GRAY_UI
   if (r.isGrayFrame()) r.tintGray(x, y, w, h, VALUE_LEVEL);
 #endif
@@ -292,8 +296,9 @@ void KaftTheme::drawLibraryHeader(const GfxRenderer& r, Rect rect, const char* t
   // divider (1 x 24 px with 8 px either side, Figma "Header" actions) and add books.
   action(icon_k_frontlight, layout.frontlight);
   action(icon_k_settings, layout.settings);
+  // One panel px thicker than the other lines: this short one reads lighter.
   x -= D(r, 8) + D(r, 1);
-  kaftGrayFill(r, x, band.top + (band.height - icon) / 2, D(r, 1), icon, DIVIDER_LEVEL);
+  kaftGrayFill(r, x, band.top + (band.height - icon) / 2, D(r, 1), icon, KaftShade::DIVIDER, 1);
   x -= D(r, 8);
   action(icon_k_add, layout.add);
   // Title 4 px after the logo box (x=52), like the back-button title row.
@@ -317,7 +322,7 @@ void KaftTheme::drawSegmentedFooter(const GfxRenderer& r, Rect rect, const Segme
   r.getOrientedViewableTRBL(&t, &right, &b, &left);
   const int pad = D(r, 16);
   // The header's divider, mirrored: 1 design px along the top edge.
-  if (spec.topDivider) kaftGrayFill(r, rect.x, rect.y, rect.width, D(r, 1), DIVIDER_LEVEL);
+  if (spec.topDivider) kaftGrayFill(r, rect.x, rect.y, rect.width, D(r, 1), KaftShade::DIVIDER);
   drawSegments(r, rect.x + left + pad, rect.y + pad, rect.width - left - right - 2 * pad, FOOTER_CONTROL, spec, layout);
 }
 
@@ -336,7 +341,7 @@ int KaftTheme::breadcrumbBarHeight(const GfxRenderer& r) const { return D(r, CRU
 void KaftTheme::drawBreadcrumbBar(const GfxRenderer& r, Rect rect, const char* root, const char* path,
                                   BreadcrumbLayout& layout) const {
   layout.count = 0;
-  kaftGrayFill(r, rect.x, rect.y, rect.width, D(r, 1), DIVIDER_LEVEL);
+  kaftGrayFill(r, rect.x, rect.y, rect.width, D(r, 1), KaftShade::DIVIDER);
 
   struct Piece {
     char text[160] = "";  // empty for the "more" icon

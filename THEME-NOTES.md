@@ -22,7 +22,8 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   An old settings file with a `uiTheme` key loads fine: the key is ignored and
   dropped on the next save.
 - `platformio.simulator.ini` holds the desktop preview setup.
-- Experiment: book pages with text smoothing on are drawn as one gray frame,
+- Text is always smoothed; there is no option (owner, 27 Dec 2026). A saved off value is ignored.
+- Experiment: book pages are drawn as one gray frame,
   as the menus are (`renderContents` in
   `src/activities/reader/EpubReaderActivity.cpp`). Delete that one block to undo.
   A picture's two gray planes are added to the same frame
@@ -31,12 +32,16 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   night mode, pages with pictures still use the black and white base plus gray
   overlay.
 - Fewer refreshes and shorter waits (trials, see
-  `docs/proposals/performance-audit.md`): opening a book with text smoothing on
+  `docs/proposals/performance-audit.md`): opening a book
   (`ReaderActivity::create`) and returning to the Library
   (`ActivityManager::goHome`) use no clean flash; letting go of a light slider
   does not either (`FrontlightPanelActivity::loop`); the Plus build no longer
   waits 250 ms for USB serial at start, and the SDK reads touch once the
   controller has settled instead of blocking 300 ms.
+- Quick taps on the Plus: the touch controller stays at its full scan rate while the
+  reader is awake (`InputManager::startPlusTouch()` in the SDK). By default it slows
+  down when nobody touches it, and a tap has to be seen twice to count. Uses about 4 mA
+  more by the controller's datasheet; `prepareForDeepSleep()` lets it slow down again.
 - UI font size, 75–125% (Settings > Display > UI font size):
   `uiFontScale` in `src/CrossPointSettings.h`, applied in
   `src/SdCardFontSystem.cpp` (`rebuildScaledUiFonts`, `scaledUiPointSize`).
@@ -49,24 +54,33 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   (`grayInkCurrent_` in `lib/GfxRenderer/GfxRenderer.h`).
 - Status bar: the book progress bar is cut into chapter segments
   (`loadChapterMarks` in `src/activities/reader/EpubReaderActivity.cpp`,
-  drawn in `BaseTheme::drawStatusBar`). Page Numbers (Hide, Chapter, Book)
-  replaces Chapter Page Count on the same stored key; Book shows estimated
-  book pages (`estimatedBookPage`), which settle as more chapters are laid out.
+  drawn in `BaseTheme::drawStatusBar`). Book progress shows page numbers or a
+  percentage (`statusBarProgressUnit`), never both, of the chapter or the book
+  (Hide, Chapter, Book, on Chapter Page Count's stored key). Older files with
+  only the book percentage on get Percentage and Book; with both on, the page
+  numbers stay. Book pages are estimated (`estimatedBookPage`), which settle as more chapters are laid out.
   Until the first estimate (8 KB of laid-out text), Kaft shows "…/…". Kaft's
-  title sits against an empty side and is centred when both sides match.
+  title sits against an empty side and is centred when both sides match. The title can be the book's name, the
+  chapter's, or both ("[book] - 3. [chapter]", `src/util/BookChapterTitle.h`). The number is the one in the
+  chapter's own name, written one way ("Chapter 3: Storm" gives "3. Storm"); a name without one gets none, as a count
+  of contents entries would include the cover. A chapter named like
+  the book is left out. When both don't fit, Kaft cuts each name short on its own.
   Books with more than 1000 contents entries get no segments. Kaft reserves
   the Medium bar's height for every thickness (`KaftTheme::statusBarReserve`),
   so changing it does not lay the book out again. The gap between the page area
   and the status bar is about 20 design px with Medium (as designed), 22 with
   Thin and 18 with Thick. Kaft draws the
   marks 1 design px (2 panel px) wide and skips marks closer than the bar is
-  thick; the fill is ink (fill/strong) in gray frames and solid black on
-  B/W pages. On B/W pages the track is a thin black line (never a dither),
-  except on four-tone panels with text smoothing on: there the bar is black in
+  thick; the fill is always black. It ends straight when the bar has chapter marks and round when it has none,
+  also on the Library's and the message screens' bar (`kaftProgressBar`; owner's pick, 28 Dec). The icons and labels
+  sit 2 Figma px in from the bar's ends, and the header status row's by as much.
+  On B/W pages the track is a thin black line (never a dither), except on four-tone panels: there the bar is black in
   the B/W page and its track is lightened in the smoothing pass
-  (`fillRoundedOverlayGray`, `StatusBarExtras::overlayGrayTrack`). The
-  reader's bar is measured from the glass edge, not the board's bottom inset, like the tab bar; the page text
-  area is unchanged, so section caches stay valid.
+  (`fillRoundedOverlayGray`, `StatusBarExtras::overlayGrayTrack`). On the X4 Pro (UC8179) that track is flat gray, the
+  tone of the Library's bar (`OverlayGray::Flat`, `docs/eink-refresh.md`). The
+  reader's bar is measured from the glass edge, not the board's bottom inset, like the tab bar, and Kaft ignores the
+  board's `statusBarOffsetY` (`UITheme::getStatusBarOffsetY`; only the EEGO A4 has one, so
+  its page text area is a little shorter).
 - Hidden selection (touch boards, always on; the "Hide selection until button
   press" setting was removed): lists show no cursor until Up, Down, Left,
   Right or Confirm is pressed; a touch hides it again. State in
@@ -87,7 +101,7 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   from `tr()`). Image sleep screens (cover, custom) show no screen before the
   image: the panel goes white, then the image is drawn, in portrait. The brand line "CrossPoint Kaft fork v" is
   in `BootActivity.cpp`.
-- Quick resume (the Sleep screen choice, or on timeout) keeps the screen and
+- Leave the page as it is (a Sleep screen choice, `QUICK_RESUME` in the code) keeps the screen and
   adds a moon in the corner. If the screen is in grays,
   `renderLastScreenSleepScreen` adds the moon in a gray frame over the recorded
   levels, so only the moon's square changes.
@@ -107,6 +121,13 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `python3 scripts/make_screen_art.py` (needs `rsvg-convert` and ImageMagick
   `magick`). All masks are drawn through `drawMaskIcon`
   (`src/components/MaskIcon.h`).
+  The 24 design px icons are stored larger than they are drawn (96 px for the 4 Plus's 48, 72 px for the X4 Pro's 35),
+  because only a scaled mask gets gray edges: a mask drawn at its own size stays hard-edged. The 96 design px icons
+  of the empty and message screens likewise (288 px for the 4 Plus's 192, 192 px for the X4 Pro's 140).
+- Wi-Fi icon in the header status row (`wifiIcon` in `KaftStatusBar.cpp`): black parts show the signal, in the same
+  four levels as the network list, read when the row is drawn or a status line is painted in it (a change of strength
+  alone redraws nothing). With the radio on and no connection (looking, joining, or after a drop) all parts are gray
+  (owner's pick, 28 Dec). Off is crossed out. The reader's own hotspot shows the full icon.
 - Reader status bar and the top status row of list screens: `KaftStatusBar.cpp`
   (`KaftTheme::drawStatusBar`, `drawHeaderStatusRow`). The 16-level grays are
   flat tones (`CROSSPOINT_GRAY_UI_FULL_TONE` in `platformio.ini`;
@@ -128,17 +149,20 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `hasBreadcrumbBar` / `drawBreadcrumbBar`, 57 px, 15 px SemiBold names with chevrons). A path that
   fits shows at natural width; a longer one keeps the last name whole and gives the others equal
   shares, cut with "…"; more than five pieces drop the middle folders behind a "more" icon (a tap
-  on it opens the nearest hidden folder). Tapping an ancestor opens it. An empty folder shows the
+  on it opens the nearest hidden folder). Tapping an ancestor opens it. The top level has no bar
+  (`FileBrowserActivity::breadcrumbHeight`). An empty folder shows the
   96 px file icon and "No files found" (`EmptyIcon::File`).
 - Library home (Figma "Library — reading now"): on Kaft the Library is the
   home screen (`ActivityManager::goHome`; `HomeActivity` is removed). `BaseTheme`
   hooks `hasLibraryHeader` / `drawLibraryHeader` (logo, "Kaft"; on the right add books,
-  a 1 px divider, settings and the control panel last, where the reader has it), `drawSegmentedFooter` (Reading / Unread / Finished,
+  a divider one panel px thicker than the horizontal ones, as it reads lighter (`kaftGrayFill` keeps a line's
+  thickness in whole design px whichever way it runs, plus `extraPx`), settings and the control panel last, where the reader has it), `drawSegmentedFooter` (Reading / Unread / Finished,
   40 px, in a 72 px band where the tab bar was) and `drawReadingShelf`
   (`kaft/KaftLibrary.cpp`: a carousel of the Reading books, most recent
   first and in front, no wrap; up to two neighbours peek out on each side,
-  faded toward paper 25% / 50% as in Figma. Covers and the progress bar have
-  rounded corners; cover art gets a tone curve (level^1.5) because it reads
+  faded toward paper 25% / 50% as in Figma. The stack keeps 24 px free above and
+  below (`PAD`); the front cover grows to 194 x 291 for it when the text is short.
+  Covers and the progress bar have rounded corners; cover art gets a tone curve (level^1.5) because it reads
   dark on the panel. Under the cover: title, author and "Page X of Y (Z%)",
   or "N% read" until the book has been opened on this firmware. Welcome
   text on an empty card). Taps between the header and the bottom band open
@@ -158,7 +182,9 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   set at the end of a book by both readers or from the book sheet); Unread =
   the rest. Unread and Finished are title-sorted index rows through the
   search-filter path. Long press opens the book sheet (Mark as finished or
-  unread, Book details, Remove from device). The shelf makes its own cover
+  unread, Book details, Remove from device); a Reading book offers both Mark
+  as finished and Mark as unread (unread drops it from `RecentBooksStore` and
+  keeps the place in the book). The shelf makes its own cover
   thumbs at the front cover's size, after the Library is on screen
   (`makeNextShelfCover`, one book per quiet loop pass, as list covers). The
   shelf shows its placeholder and "Making covers" in the status line until
@@ -198,8 +224,17 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   File name, then for EPUBs from `Epub::loadSyncMetadata` (read once in `onEnter`): Language
   (`Epub::SyncMetadata::language`, shown with the UI language list's name when it has one), Series,
   an indented "Book in series" row (`UIIcon::BookInSeries`, gray `child-tertiary` icon), ISBN, ASIN.
+  Last comes Description, the book's own `dc:description` (at most 8 KB, only read for this screen):
+  as much as one screen holds, and a tap opens all of it in `DictionaryDefinitionActivity`, as on the OPDS
+  book page.
   The book does not say how many books its series has, so "Book in series" shows the position only
-  ("1", not "1 of 4"). The Information / Chapters control is the header's second row
+  ("1", not "1 of 4"), or "Not set". Title and "Book in series" end in the Next triangle and can be
+  changed. Title opens the keyboard; the typed title is kept by `BookTitleStore`
+  (`/.crosspoint/titles.json`) and only changes what is shown: the Library (search finds the book by
+  it, and Unread and Finished place it by it), the Reading shelf, the reader's menu and status bar, End of book and Hidden
+  books. An empty title gives the book's own back. The number opens `BookNumberActivity`, a full screen with
+  Go to %'s number field and keypad (0 to 999), and is kept by `BookSeriesStore`.
+  The Information / Chapters control is the header's second row
   (`SegmentedHeaderSpec::tall`, `tallSegmentedHeaderHeight`: a 105 px header, 40 px control at
   y=52, rows from y=147). Chapters swaps the rows for the book's chapter list, built by
   `TocRowWindow` (`activities/reader/`), the same row builder the reader's chapter list uses; the
@@ -211,7 +246,9 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   divider. The "Folder: empty" frame was left alone.
 - No swipe actions (owner's call): rows have no swipe-to-delete. The
   long-press sheets have these actions instead: Remove from device (Library
-  book sheet), Delete and Rename (Files, Bookmarks). `UiListActivity::handleSwipeDeleteInput` does nothing under
+  book sheet), Rename and Delete (Files, Bookmarks). A sheet never lists what a plain tap already does (owner's
+  rule), so neither has Open. The first action is black unless it is the only one, as in Kaft for
+  KOReader. `UiListActivity::handleSwipeDeleteInput` does nothing under
   Kaft; CrossPoint's swipe-to-delete code stays in place so updates merge
   cleanly.
 - Delete is instant (owner's call: "Instant, no confirm"): Remove from device
@@ -219,8 +256,9 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   once, with no confirm screen and no undo. The list redraws in place and the
   next row takes the deleted one's spot
   (`LibraryListActivity::promptDeleteBookByPath`,
-  `FileBrowserActivity::deleteSelected`). Deleting a bookmark still asks, and
-  so does deleting a folder: a second sheet names it, says everything inside
+  `FileBrowserActivity::deleteSelected`). Deleting a bookmark or
+  clipping still asks, on a sheet with one Delete button and no Cancel. So does
+  deleting a folder: a second sheet names it, says everything inside
   will be deleted, and has one Delete button (owner: "show a second action
   sheet where the user needs to confirm"). A tap outside, Back or a swipe
   down keeps the folder.
@@ -235,7 +273,7 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `moveBookState`). A failed cache or bookmark move only logs: the book is already in place and
   rebuilds its cache. The Rename screen (Figma "Rename file") shows the current name in quotes at the
   right of the header (`KeyboardEntryActivity::setHeaderValue`) and a clear button in the field
-  (24 px `clear.svg`, tap empties the text; shown on Kaft while there is text, not for passwords;
+  (24 px `clear.svg`, tap empties the text; shown on Kaft while there is text;
   `showsClearButton`). The field is the designed rounded box (see Keyboard below).
 - Scrolling full-screen lists (owner's call: only sheets that cover part of
   the screen turn pages). A swipe scrolls as far as the finger moved, in whole
@@ -243,8 +281,10 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `rowsForSwipeTravel`; the Wi-Fi list calls the latter itself); the grid
   moves by rows of covers. One fast refresh per swipe. The side buttons move
   the highlight and the list follows. The row that does not fit is cut off at
-  the bottom (`UiListActivity::themedPartialRow`), and the thin scroll bar at
-  the right shows where you are.
+  the bottom (`UiListActivity::themedPartialRow`), and the scroll indicator at
+  the right shows where you are (Figma 666:26100: a rounded thumb, full black by the owner's pick, without a track, 4 wide,
+  4 from the right edge and from both ends of the list; `kaftScrollThumb` in `KaftList.cpp`, also used by
+  the option picker).
 - Book covers in lists (Figma 107:11622, "List Item" with a Cover): Unread
   and Finished rows show a 32 x 48 cover in place of the book icon, radius 4,
   a 1 px edge that darkens 10%, the shelf's tone curve; text starts at 60 px
@@ -280,14 +320,37 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   lazy thumbs as the list, at the grid's size. The activity keeps the list
   machinery (selection, taps, long press for the book sheet, swipes) and
   `LibraryListActivity::alignGridRow` keeps a whole row at the top.
-  Button focus shows the list's plate around
-  the cell (not in the design).
+  Button focus draws a 2 px dark ring 3 px outside the cover, radius 6
+  (Figma 556:22319).
+- Book series (Figma 594:95017 list, 639:13960 grid, 594:95356 / 594:96008
+  a series' own list and grid, 107:11259 Reading): the index stores each
+  book's series and number (`calibre:series` or EPUB 3 `belongs-to-collection`,
+  else the end of the title, "(Series Book 3)" or "(Series, #3)", as
+  `library::seriesInTitle` reads it; name blob fields 3 and 4,
+  `LibraryIndexFile::readSeries`, CLIX format 3).
+  On Unread and Finished, the books of a series with more than one book on
+  the device become one entry under the series name
+  (`LibraryListActivity::groupShelfSeries`): the covers of its first three
+  books stacked, whatever shelf they are on (`kaftRowCover`,
+  `ListRowSpec::behind`), its first book's author, and a black badge with the
+  number of its books on this shelf (`kaftCountBadge`). Tap opens the series'
+  own list (`openSeriesFor`; `drawValueHeader` with "4 books"): every book of
+  it by number, the number before its title ("2. The Sign of the Four",
+  `addSeriesNumber`), with Finished, a percentage or Unread (`rowValueFor`; the
+  grid's third line, `valueLine`); Back returns. Holding a series does nothing.
+  Reading shows "Series 2 of 4 by Author" in place of the author
+  (`refreshReadingByline`, `ReadingShelfSpec::byline`).
+  The book sheet's Add to series (a new one, or one on the device and then one
+  of its free numbers) and Remove from series are kept by `BookSeriesStore`
+  (`/.crosspoint/series.json`), which goes before what the book says.
+  Hidden books stay out of their series. Needs "Use book metadata" on, except
+  for a series set by hand; file names are not read for one.
 - Library header (other themes' segmented header):
   `BaseTheme::hasSegmentedHeader` / `drawSegmentedHeader`
   (Kaft in `KaftHeader.cpp`). The theme draws the title (or the quoted search
   query, with a back arrow that clears it), refresh (touch boards), search and
   online-catalogs icons in 40 px boxes (online only with OPDS servers
-  configured, like the Transfer tab's OPDS row; it calls
+  configured, and not on the Kaft Library; it calls
   `ActivityManager::goToBrowser`, as Home's OPDS entry does), and the
   Recent / Title / Author segments (32 px, 2 px apart, outer corners 8; the
   selected one is ink). No sort arrow: the design leaves it out, so the
@@ -304,12 +367,15 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   rows a one-line author (`UiListActivity::rowSubtitleLines`). A
   `ListItem::sectionHeading` becomes a 32 px heading band above its row
   (`rowListHeadingHeight`; Library letters/authors), and the Library also
-  shows a clipped last row (`themedPartialRow`). The Library draws no
+  shows a clipped last row (`themedPartialRow`). The last row of a list has no
+  line under it (`drawThemedRowList`; the reader's sheets likewise, but there it
+  keeps the line above a full-width button or a pager at the foot). The Library draws no
   "x/y books" readout under a themed list; on touch boards the hold-help
   line (button boards only) goes too, so the list reaches the tab bar.
   The Wi-Fi network list (`WifiSelectionActivity`) also draws themed rows,
-  through the shared `components/ThemedRowList`: a "MAC address" row on top,
-  a leading signal icon (full / two arcs / one arc at -60 and -70 dBm), a
+  through the shared `components/ThemedRowList`: the MAC address in a bar at the bottom, like the file
+  browser's folder path,
+  a leading signal icon (four levels, from -60, -70 and -80 dBm: `components/WifiSignal.h`), a
   trailing lock on encrypted networks and a trailing triangle on "Add hidden
   network...". A gray "Connected" (the radio is joined to it at scan time; the
   scan keeps a live connection) or "Saved" label sits left of the lock. No
@@ -318,12 +384,13 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   - OPDS icon: the cloud (`assets/kaft/icons/cloud.svg`, `UIIcon::Cloud`, `icon_k_cloud`) replaces the globe
     on the File transfer OPDS row and the Library header's online action (designer comment on 421:887).
     `UIIcon::Globe` stays only for the remote side of the KOReader sync result.
-  - Wi-Fi networks (`WifiSelectionActivity`): the MAC row is now `rowListMinHeight` high (57 design px, was
-    53). Connecting (manual join) shows the Wi-Fi icon, "Connecting" and the network name (message screen
-    area under the MAC row); the connection errors (failed, timed out) show the crossed-out Wi-Fi icon,
+  - Wi-Fi networks (`WifiSelectionActivity`): the title is "Wi-Fi", and the MAC address is a bottom bar
+    (`contentArea()` ends above it). Connecting (manual join) shows the Wi-Fi icon, "Connecting" and the network name (message screen
+    area above the MAC bar); the connection errors (failed, timed out) show the crossed-out Wi-Fi icon,
     "Connection failed" and the reason. With no networks (only the hidden-network row) the message
     "No networks found" fills the space and "Add hidden network..." sits alone at the bottom, with its
     divider above it (`onlyHiddenRow`, `bottomRowTop`). Scanning keeps its old text (no frame).
+    The network count in the header uses `drawValueHeader` (16 SemiBold, secondary gray, 16 px from the edge).
   - Wi-Fi password / Enter network name: only the titles changed ("Wi-Fi password", "Enter network name")
     and the SSID screen passes "SSID" to `KeyboardEntryActivity::setHeaderValue`. The field, clear button
     and hint line belong to the keyboard screen itself.
@@ -331,7 +398,8 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
     right of the header, a 278 design px QR code, the URL in bold, the ".local" URL, and a two-line help
     text. Hotspot: "Connect your device to this Wi-Fi network", the name and a small Wi-Fi QR code, then
     "Open this URL in your browser", the ".local" URL, the IP and a second small QR code. No sub-header and
-    no signal bars on Kaft. "Or http://" is capitalised.
+    no signal bars on Kaft. "Or http://" is capitalised. The header name uses `drawValueHeader`, which cuts
+    a long value with an ellipsis so the title stays whole.
   - Calibre wireless (`CalibreConnectActivity::renderRunningKaft`): list rows (network name with the IP
     address on the right, "Setup" with four lines 22 design px apart, "Status"), with the transfer
     progress under Status. The setup steps use "1." numbering and curly quotes.
@@ -343,13 +411,50 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `ActivityManager::loop` only while the last frame drew the bar. Home has no
   menu rows with the bar: Home is touch-only for reaching other tabs on this
   device. Plugins is a row in Settings (when plugins are on) and OPDS a row
-  on Transfer (when a server exists), with or without the bar.
+  on Transfer (always), with or without the bar.
 - Gray screen refreshes: Kaft's SDK fork keeps 16-level images off upstream's DU
   pass for small changes (`planGray16` in `EpdiyDriver.cpp`); every gray frame takes
   the tuned table, as before the December 2026 CrossPoint sync. DU drives only black
   and white, and on the 4 Plus the owner saw light grays go missing, ghosted text and
   patches of deeper black after it. The windowed gray refresh still uses DU; nothing
   in Kaft calls it.
+- Quick frames (E-Ink 4 Plus): key presses take a little over half
+  the time of a menu or a page turn (calculated). A few soft edge pixels keep their old tone and are drawn
+  2 s later: `GfxRenderer::displayGrayFrame`, `settleSoftEdges()`, asked for by
+  `ActivityManager::loop`, and `deferSlowPixels()` in `EpdiyDriver.cpp` (SDK). While typing, a key
+  joins the frame that still draws the last one, not in night mode (`joinGray16Image()`, `EpdiyJoin.cpp`, SDK).
+  See `docs/eink-refresh.md`.
+- Plugging the cable in or out redraws the book page too, so the battery in its status bar follows right
+  away (`EpubReaderActivity::onUsbStateChanged`). A full refresh that is due waits for the next page turn. Upstream
+  waits for the next page turn, as we still do on X4 Pro pages with pictures.
+- Even text after a menu closes (E-Ink 4 Plus): a frame drives pixels that stay black a little
+  more, so text that was only dimmed came back heavier than text that was under the sheet. Over a book
+  page, the frames of a menu, sheet or the control panel, and the one that closes it, leave those
+  pixels alone: `GfxRenderer::markPageCovered` / `uncoverPage`, then `Draw::TunedHold` in
+  `EpdiyDriver.cpp` (SDK). Not in night mode. Clearing and redrawing all text on closing gave
+  an even page too, but the owner found the blink too strong (26 Dec).
+- Edge swipes (owner, 26 Dec: "on all devices, swiping down from the top should always bring up the
+  control panel, swiping up from the bottom return home"): `ActivityManager::loop` checks both before the
+  screen sees the swipe, so they win over scrolling and over a sheet's pages. A swipe counts when it starts in
+  the outer 14% of the height (`EDGE_SWIPE_TOP_BOTTOM_FRAC` in the SDK). The home swipe
+  (`MappedInputManager::wasHomeSwipe`) also works on boards with a Home key, next to the key. In the Library
+  it closes an open sheet or series; on a shelf it scrolls. Dragging a text selection is not a
+  swipe home. In USB drive mode the swipe down does nothing, and
+  the swipe up only works while the reader waits for a computer.
+- Side swipes (owner, 30 Dec; asked for on X): on a book's page, a finger sliding up or down along the
+  left third changes the brightness, along the right third the warmth, unless the auto warmth schedule
+  sets it or the light is off. The light follows the finger in the control panel's steps, nothing is drawn, and the setting is
+  saved when the finger is lifted (`util/SideSwipe.h`, `ReaderActivity::handleSideSwipe`). Swipes that start
+  in the top or bottom edge stay edge swipes. On/off: Advanced settings > Side swipes (`sideSwipes`).
+- One overlay at a time: the control panel only opens through
+  `ActivityManager::openControlPanel()`. The reader puts the clean page back
+  (`hideOverlay`) and repaints its sheet from the page snapshot afterwards
+  (`restoreOverlay`), so neither step renders the page again; only inverting
+  the colors in between does. Screens with an `OptionPopup` sheet need nothing:
+  `drawUnderSheet` draws them without the sheet, with the display held
+  (`GfxRenderer::holdDisplay`). The same step runs when a sheet opens from a
+  sheet, so the first one never shows behind the second. The text selection
+  toolbar is left out under the panel too. Each switch is one refresh.
 - Control panel (Figma "Frontlight panel"): a theme hook
   (`BaseTheme::hasControlCenter`, `layoutControlCenter`, `drawControlCenter`),
   so only Kaft draws it (`kaft/KaftControlCenter.cpp`); other themes keep the
@@ -359,24 +464,28 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   during it, the SDK turns black pixels straight into the light gray behind
   them (`pullBlackToGray` in `EpdiyDriver.cpp`, see `docs/gray16-tuning.md`).
   The warmth button toggles 0% and the last warm value. Everything below the
-  panel gets a light black veil on the first frame (`GfxRenderer::veilGray`, gray
-  frames only, not repeatable: later frames keep it). Experiment: 20% in code
-  for the design's 10%, because the panel draws level 3 with half the flash of
-  level 2 and the two look about the same (`kGrayUiLevels`). Icons:
+  panel is dimmed with sparse black dots, one panel pixel in 4
+  (`GfxRenderer::veilDots`, on every board, also without gray UI; the owner's dot-pattern test of 20 Dec: pure black
+  and white, so no gray pass for the dim; it was a 20% `veilGray`). With inverted
+  colors black dots would show white and lighten, so there it dims toward black: one
+  pixel in 4 stays, the rest turn to paper (Figma overlay/primary, 75% at night). Icons:
   `controlCenterIcons.h`, made by `scripts/make_screen_art.py`.
   The panel has 3 square tiles (sleep device, invert colors, Bluetooth; the
   Bluetooth tile only when compiled in): refresh, orientation and the touch
-  reader controls tile of the generic sheet are left out on Kaft.
+  reader controls tile of the generic sheet are left out on Kaft. An off tile's icon is black, as in the
+  reader menu (owner's pick, 28 Dec): the plate alone, light or black, tells off from on.
   Auto warmth on (and able to run: `autowarmth::target() >= 0`, so warm light and a synced clock):
   the warmth row is drawn disabled, as in Figma 269:61240. The label reads "Auto warmth", the fill is
   fill/track (#acaaa7, gray level 5, a local constant: `KaftShade::TRACK` is the lighter #c4c2be), the
-  label and value are text/primary on both sides of the fill (owner's call), the minus and plus are icon/tertiary, and the button shows the auto warmth icon on the light plate.
+  minus and plus are icon/tertiary, and the button shows the auto warmth icon on the light plate. Label
+  and value are text/secondary on both sides of the fill, where Figma has text/primary: black made the
+  row look switched on (owner's feedback, 29 Dec). In four tones the fill is dark, with paper text on it.
   The row has no hit rects, so touch does nothing; buttons never touched warmth. It shows the live
   warmth, which the schedule moves.
-  The label sits on the fill, and tinting also lightens what is under the text, so the fill under the
-  label is drawn darker first (`disabledTrack`). Icons: the warmth button is now the sun (`warmth.svg`
+  Tinting the text also lightens what is under it, so the fill and the plate are drawn darker first
+  (`disabledTrack`). Icons: the warmth button is now the sun (`warmth.svg`
   was the thermometer), `auto-warmth.svg` is new (`icon_cc_autoWarmth`).
-  The veil needs a gray frame. Sleep now
+  Sleep now
   goes through `enterDeepSleep` / `ActivityManager::goToSleep` from main's loop.
 - Minimum touch height: every tappable button or control is at least 40
   design px tall (80 physical, 53 logical). One metric,
@@ -394,20 +503,21 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   value; the button cursor is a 2 px outline around a pill (hidden until a button is
   pressed). A finger press draws nothing: the outline cost a second refresh
   on every tap. Pills are 40
-  design px tall (310x40, label centred). There is no Cancel row: tap outside
+  design px tall (310x40, label centred). There is no Cancel row, also not in `ConfirmationActivity`,
+  Forget network and Plugin hub (Install / Hide): tap outside
   the sheet, press Back, or swipe down to dismiss. A swipe down scrolls back
   a page when the list is scrolled down, and closes the sheet when it is at
-  the top (`OptionPopup::handleInput`). The 30% veil above the
-  sheet is applied once per show and again only when the host cleared the page
+  the top (`OptionPopup::handleInput`). The dim above the sheet
+  (`veilDots`, one pixel in 4; also the reader menu's `kaftReaderVeil`) is applied once per show and again only when the host cleared the page
   (`GfxRenderer::clearCount`). Fonts: Allo 18 bold title, 12 gray subtitle, 15
   body, 15 bold pills (Medium is drawn Bold). Delete and Forget options get a
   trash icon before the label, matched by their translated label. The Wi-Fi save and forget prompts use this
   sheet too (title, network name as subtitle, question); closing it without a
-  choice counts as No / Cancel.
+  choice counts as No, or keeps the network.
 - The Metalio build has no Noto Sans. Its built-in reading font is Allo,
   loaded from the same flash bytes as the UI font (`loadBundledReaderTtf` in
   `src/SdCardFontSystem.cpp`) and shown as "Allo" in the font list. A font
-  from the card still takes its place. Flash is about 83% full.
+  from the card still takes its place.
 - Reading fonts in flash: `-DKAFT_BUNDLED_FONTS=1` (Kaft envs and the
   simulator) adds the families in `lib/EpdFont/builtinFonts/reading/` (Lexend)
   and the git-ignored `reading.local/` to the font lists.
@@ -419,8 +529,15 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   (`SdCardFontFamilyInfo::isBundled`). `SdCardFontSystem::openBundledSources`
   reads them straight from flash, without a copy in RAM. The web Fonts page
   leaves them out. See [docs/sd-card-fonts.md](docs/sd-card-fonts.md#fonts-built-into-the-firmware).
-- Dictionary definitions and book descriptions draw in the UI body font
-  (`DICT_TEXT_FONT_ID` in `src/util/DictHtmlPages.h`), not the reading font.
+- Dictionary definitions are set like the open book (owner's request, 29 Dec): reading font, size, line
+  height, word and letter spacing, indentation, alignment, hyphenation, focus reading and screen margin
+  (`DictionaryDefinitionActivity::Text::Book`). The margin is never narrower than on other pages.
+  Plain-text dictionaries go through the same layout; a text over 16 KB, or one there is no memory for,
+  falls back to a simple wrap with the font, size, line height and margin only. Book descriptions,
+  clippings and plugin texts share the screen but keep the UI body font (`DICT_TEXT_FONT_ID` in
+  `src/util/DictHtmlPages.h`).
+  Several entries for one word follow each other after an empty line. An entry's headword is only shown,
+  in place of that line, where it differs from the title bar or the one above (`Dictionary::lookup`).
 - Tap targets (reader menu > Advanced settings > Page turning):
   four touch layouts, Columns, Rows, Menu on top and Menu in the middle.
   `ReaderUtils::tapZoneAt` maps a tap to previous, menu or next;
@@ -433,9 +550,8 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   Rule (owner): a sheet whose changes you need to see on the page shows the
   live book; every other sheet gets the header band and the dim. So the pickers
   that change how the page looks (font, font size, font weight, orientation,
-  line height, word and letter spacing, paragraph indentation, text alignment,
-  screen margin, publisher fonts, image display), the Font sheet itself
-  (Font, Font size, Font weight, Text anti-aliasing, Focus reading), Spacing &
+  line height, word and letter spacing, text alignment, screen margin), the Font sheet itself
+  (Font, Font size, Font weight, Word spacing, Letter spacing, Focus reading), Spacing &
   layout and Advanced settings are sheets over the live book
   (`Sheet::overPage`, `EpubReaderActivity::isTextSheet`); the Status bar
   screens are a full-screen panel with the real status bar as their preview.
@@ -462,11 +578,10 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   mark) and the SD families, "Variable" when the font file has an `fvar` table
   (`SdCardFontFamilyInfo::variable`, read at scan). A tap re-lays out the book.
   Auto page turn (in Advanced settings > Page turning) is a segmented control.
-  Advanced settings has Image display and Dictionary (a radio list of the
+  Advanced settings has Dictionary (a radio list of the
   scanned folders, read once when the sheet opens) and Status bar (first row, value "Customize"), then Page
-  turning (Tap targets, Next/Previous page gestures, Page turn long press, which
-  acts on held buttons and held taps alike, and Auto page turn), with its option
-  sheets. The buttons act everywhere, so their mapping lives in Settings >
+  turning (Tap targets, Next/Previous page gestures and Auto page turn), with its option
+  sheets, then Side swipes (only with touch and a light). Pictures always show, and a held button or tap turns one page (owner, 27 Dec 2026). The buttons act everywhere, so their mapping lives in Settings >
   Controls > Button mapping (see below). Haptic feedback lives
   in Settings > Controls > Haptic feedback (it applies everywhere), not in the
   reader menu. More actions holds only the three
@@ -482,13 +597,17 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   (`Sheet::fullScreen`, `bottomReserve`): status row, back header and rows on an
   opaque page, stopping above the reader's real status bar, which stays visible
   as a live preview. Each change re-lays out the book and the panel's bottom
-  edge follows the new bar height; its option screens (page numbers, progress
+  edge follows the new bar height; its option screens (book progress, progress
   bar with chapter markers and thickness, title, clock) are radio lists.
+  Book progress shows one value: Pages or Percentage segments on top, then Hide, Chapter or Book.
+  Page numbers carry no "~"; the Book row says they might be estimated.
   Each text setting opens its own sheet over the book instead of a scrolling
   pop-up: segmented controls (Font weight, Reading orientation with icons,
-  Line height, Word spacing, Letter spacing, Paragraph indentation), sliders
-  with static min/max labels and the value in the header (Font size, Screen
-  margin, Go to %), radio lists (Text alignment, Publisher fonts). A choice
+  Line height 1 to 7, Word spacing -2 to +4 with 0 as normal, Letter spacing), sliders
+  with static min/max labels and the value in the header (Font size; Screen margin 1 to 8, which stores 5 to 40), a radio list
+  (Text alignment, default Book's style). Paragraph indentation and Publisher fonts are toggles (the parser keeps CrossPoint's
+  "headings and accents" mode, which no setting reaches; a reader that had it starts with the toggle off); an old
+  indentation of any width loads as on, 5 spaces (`util/ParagraphIndentMigration.h`). A choice
   applies live and the sheet stays open. Publisher fonts is hidden while
   Embedded style is off (its saved value is kept). Rows can carry a
   description line (`Item::detail`, up to 3 lines). The menu's small text
@@ -498,9 +617,11 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   (`UI_VALUE_FONT_ID`), the same as Settings rows; labels stay SemiBold.
   Tile labels are 14 px at the weight of a list row's label (wght 700,
   `UI_TILE_FONT_ID`, one more FreeType face), the owner's choice; they were
-  Medium (500).
+  Medium (500). A tile's second line (Navigation's position, the font name)
+  has the same weight in the secondary gray, and so does Enabled/Disabled on
+  the control panel's tiles, which match the menu's.
   With a sheet open, a live re-layout pushes page and sheet in one refresh
-  (with text smoothing off, or pictures in night mode, the page shows first).
+  (with pictures in night mode, the page shows first).
   Go to % is a sheet with a number field and a numeric keypad (Figma 244:15953 empty,
   460:76993 filled; `Kind::NumberField` and `Kind::Keypad` in `ReaderToolbarUi`, drawn by
   `kaftReaderNumberField` / `kaftReaderKeypad`; the typed value is `goToPercentDraft`, -1 = empty).
@@ -508,22 +629,23 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   backspace (only with digits) removes one, the clear icon (`assets/kaft/icons/clear.svg`)
   empties the field, Confirm does nothing while it is empty. A tapped digit or backspace key is drawn
   inverted in the frame that shows the new number, like the keyboard, and released after
-  600 ms without taps (`goToPercentFlash`, `kaftReaderKeypad`'s `pressed`). The sheet is for touch boards in
-  portrait, checked at runtime when it opens: a board without touch, and landscape (the keypad is
-  too tall for it, until it has a design), use the slider screen
-  (`EpubReaderPercentSelectionActivity`). The button cursor skips both blocks. Chapters is a full screen whose X closes
+  600 ms without taps (`goToPercentFlash`, `kaftReaderKeypad`'s `pressed`). In landscape it is a full screen on every
+  size (owner's pick): header under the status row, keypad at the foot, the field centred between them. A board without
+  touch uses the slider screen  (`EpubReaderPercentSelectionActivity`). The button cursor skips both blocks. Chapters is a full screen whose X closes
   the menu and returns to the book. Its entry holding the current page (the
   same `currentTocIndex` as the Navigation row) shows "You are here" in the
   row's value slot (Figma 244:15893, `EpubReaderChapterSelectionActivity::
   refreshTocWindow`), in Allo Medium like Figma (`UI_VALUE_FONT_ID`, 15 px
   wght 500, one more FreeType face like `UI_SMALL_FONT_ID`, through
   `ThemedRowOptions::valueMedium`), and the list opens on that
-  entry. Sliders (Font size, Screen margin) are 16 px from the sides and
-  12 px above and below, then a divider, flush to the sheet foot (Figma
+  entry. Navigation turns pages when its rows do not fit, as every other sheet. In landscape a tile label is one line
+  with an ellipsis when the tile has a second line ("Navigati..." over the %). A label never breaks inside a word: a
+  line that is too wide ends in an ellipsis (`tileLabelLines`). Sliders (Font size, Screen margin) are 16 px from the sides and
+  12 px above and below, then a divider unless it is the last item, flush to the sheet foot (Figma
   255:41841, 261:54866). The Font sheet's first row and the family picker are
   titled "Font family" (`STR_READER_FONT_FAMILY`); the tile and sheet stay
-  "Font". The control panel opened from the menu header (sun) returns to the
-  sheet it was opened from (`openReaderMenu(from)`). Save clipping and Dictionary lookup left
+  "Font". The control panel opened from the menu header (sun) or by a swipe
+  hides the sheet and brings it back (see "One overlay at a time"). Save clipping and Dictionary lookup left
   the menu and return after text selection. The menu draws its own header band,
   not the shared Kaft header, so shared header changes do not reach it (known
   debt). Leaf actions still dispatch through `EpubReaderMenuActivity::MenuAction`
@@ -536,15 +658,23 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
     Figma artwork, `clippings.svg` is new), bold excerpt or chapter, one description line that truncates
     ("8%, 11/11, 1. The pier"; the separators were " - "). Rename uses the keyboard screen titled
     "Rename bookmark" (`STR_RENAME_BOOKMARK`). The bookmark title is no longer drawn by hand.
+    Holding a bookmark opens a sheet with Rename and Delete; Rename starts with the excerpt when it has no name.
+    A tap on a clipping goes straight to its passage; one saved without a place in the book opens as text.
   - Page as QR (`QrDisplayActivity`): title "Page as QR", the code centred between the header divider and
     the bottom, 25 design px from the sides (Kaft only; other themes keep the old layout).
   - End of book (`EndOfBookOptions::renderKaft`): status row, the finished mark with "Finished reading" and
     "On to the next one!" (`drawEmptyState`, `EmptyIcon::Finished`), up to three of the next books in the
     folder as 2:3 covers with their name under them (a dashed slot for a missing one), and the Library's
     bottom band with one "Home" button. With no next book the mark is centred and only Home shows; the
-    screen now always has the menu on Kaft (`menuActive`). A tap on a cover opens that book. Covers are
-    placeholders: nothing makes a thumb at this size on the end screen. Landscape shows only the message
-    and Home. Authors are not shown (the folder scan only has file names).
+    screen now always has the menu on Kaft (`menuActive`). A tap on a cover opens that book. Covers use
+    the Library grid's thumbs (same size, `util/BookThumbs`, shared with `LibraryListActivity`): the screen
+    shows first with gray for any missing one and "Making covers" in the status line, then
+    `ReaderActivity::makeEndOfBookCover` makes one per quiet loop pass and the screen redraws once. Landscape shows only the message
+    and Home. Titles and authors come from the Library index (`util/BookNames.h`; the file name for a book it does not
+    hold). Finished and hidden books are left out (`NextBookFinder`). The screen uses the smooth grays
+    (`ReaderActivity::wantsGrayFrame`); going back into the book cleans them off.
+  - A word without a definition (`NoDefinitionPage.h`) has its own page, the word as title and "No definition", instead
+    of a pop-up; Back returns to the page or to the definition it was looked up in.
   - Sync progress found (`KOReaderSyncActivity::drawKaftResult`, `kaftSyncBlock` in `KaftList.cpp`): two
     blocks (remote, titled with the other device's name when it sent one, then local), each with an icon
     (`UIIcon::Globe`, `UIIcon::Device`), chapter, page and overall percent lines, and a secondary
@@ -564,16 +694,18 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `FLASH_IDLE_MS` without taps. `I2cBusLock` raises the holder's priority during
   I2C transfers so taps still register during an e-ink refresh.
   The text field (Figma "Rename file"): `KeyboardEntryActivity::kaftField()` holds the
-  geometry (48 design px box 32 below the header and 32 in from the sides, text 14 in,
+  geometry (48 design px box 16 below the header and 16 in from the sides, where Figma has 32
+  (owner, 28 Dec); text 14 in,
   40 px clear button 4 in from the top right) and both drawing (`drawKaftField`) and tap
   hit testing (`kaftCursorFromPoint`) use it. The theme draws through `drawTextField`
-  (2 px ink border, radius 8), `drawTextFieldClear` (gray plate and `clear` icon) and
+  (2 px ink border, radius 8), `drawTextFieldClear` (the `clear` icon, Figma 460:78162) and
   `drawKeyboardHint` (Allo Regular 14, secondary gray, centred in the 50 design px band
   above the keys; shown on the English letter layer). The text is one line in Allo Medium
   20 (`UI_KEY_FONT_ID`, Bold style), scrolled so the caret stays in view; the caret is 2 x 28.
-  Passwords keep the `[abc]` / `[***]` toggle inside the box at the right, with no clear
-  button. The old tips list is not drawn on Kaft; the button-user cursor hints sit under
-  the box. Other themes keep their underline field.
+  Password fields have a Show password checkbox row under the box (40 high, 8 below, tap
+  anywhere on it; `drawTextFieldCheckbox`; Kaft for KOReader has the same row). It is left out
+  where the keys leave no room, as in landscape on the X4 Pro. The old tips list is not drawn
+  on Kaft; the button-user cursor hints sit under the box or that row. Other themes keep their underline field.
 - Settings cleanup: Settings no longer lists what the reader menu or control
   panel owns. The text settings, Reading orientation, Tap targets and Invert
   colors rows are hidden on the device (`showOnDevice` in
@@ -586,8 +718,8 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   the list reader menu. Old settings files still load: unknown keys are
   ignored. The Reader section is gone from Settings: all its rows were
   hidden on the device, and the last visible one, Clear reading cache, moved to
-  System (`SettingsSection::General`). Settings now has System, Display,
-  Controls, Library and Connectivity. Browse files is the first row of Settings
+  System (`SettingsSection::General`). Settings now has Library, Display,
+  Controls and System, with Wi-Fi, Bluetooth, Progress sync and Plugins as rows of their own. Browse files is the first row of Settings
   (see "Settings screens" below) and the only way into the file browser on touch. It opens the file browser as a child of
   Settings (`closeToCaller`), so Back at the root returns to Settings. The
   header draws the Figma back box at x=8 and the title from x=52
@@ -596,9 +728,8 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   settings stay in the shared list and on the web page, and move into the reader
   menu's Advanced settings. Hidden on the device but still saved and on the web page
   (`SettingInfo::withDeviceHidden`): text settings, orientation, tap targets,
-  invert colors, image display, dictionary choice, save vocabulary lookups,
-  vibration and intensity, and the page-turn controls (long-press page turn,
-  tilt, side button layout and shortcuts, next/previous page gestures, touch
+  invert colors, dictionary choice, save vocabulary lookups,
+  vibration and intensity, and the page-turn controls (tilt, side button layout and shortcuts, next/previous page gestures, touch
   reader controls, footnote back on the power button), which are moving into
   the reader menu; on other boards front-button follow orientation, back to
   file browser and the Picco slide switch. Kept: web font upload and delete
@@ -615,14 +746,18 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   `selectionToolbarTile`, `drawSelectionTeardrop`, `drawSelectionFill`).
 - Toolbar: a 131 px (portrait) / 122 px (landscape) bar of three tiles, 16 px padding, 8 px apart, the
   reader menu's tile look (`kaftReaderTile`, now with an `enabled` flag: disabled tiles draw icon and label
-  in the tertiary gray). Tiles are always Look up, Add clipping, Add bookmark. Look up is disabled without a
-  dictionary or when more than one word is selected; in a definition only Look up works. A tap on a disabled
+  in the tertiary gray). Tiles are always Look up, Add clipping, Add bookmark. Add bookmark never
+  removes one: on a page that has a bookmark it changes nothing. Look up is disabled without a
+  dictionary or when more than one word is selected (by touch, a word hyphenated over two lines on one
+  page is selected whole and counts as one); in a definition only Look up works. A tap on a disabled
   tile does nothing. The bar sits at the bottom, over the status bar; when the selection reaches down to it
   the bar moves to the top, and the reader's status bar is drawn (`setStatusBar`). A tap in the bar's gaps
-  keeps the selection; a tap on the page outside the selection cancels, as before.
+  keeps the selection; a tap on the page outside the selection cancels and vibrates
+  like other taps, as does a tap that picks a word.
 - Handles are 40 px teardrops (`ClipSelectionActivity::handleRect`): the start handle above-left of the
-  first word, the end handle below-right of the last, the square corner touching the word. Handles and
-  toolbar hide while a handle is dragged.
+  first word, the end handle below-right of the last, the square corner touching the word. Near a
+  side of the page, where a handle does not fit, it is mirrored (`handleLeftOfCorner`). Handles and toolbar hide
+  while a handle is dragged.
 - Highlight: one fill per text row, the 30% overlay (`veilGray`, a gray frame; `wantsGrayFrame` is on unless
   the page has pictures, which keep the dither). No outline on the button cursor (Figma "choosing a word with
   buttons"). The reader's own clip highlight and "hold a highlight to remove it" are unchanged.
@@ -630,7 +765,8 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
 - Links: `EpubReaderFootnoteSelectActivity` chooses a link on the page itself. In Kaft it follows Figma
   "Dictionary: choosing a word with buttons": a flat highlight on the chosen link and no bar. A tap on a link
   chooses it, a tap on the chosen link opens it, a tap elsewhere goes back. Confirm opens it too. The reader
-  menu's Navigation sheet has no Footnotes row (owner's call): links are chosen on the page.
+  menu's Navigation sheet has no Footnotes row (owner's call): links are chosen on the page. Its Sync progress
+  button (`kaftReaderButton`) is 40 high with 16 above and below, an 18 px icon, a 4 px gap and 14 px text (Figma 244:15238).
   String: `STR_ADD_CLIPPING`.
 
 - On the Metalio Plus, HTTPS memory goes to PSRAM (`useS31PsramForTls`,
@@ -655,12 +791,20 @@ follow its drawing: 1 Power, 2 Left, 3 Right, 4 Home. Left and Right are the one
 per key (left is up, right is down): each shows its page turn and menu direction ("Previous, up",
 "Next, down"; "Up" / "Down" when the reader ignores the keys) and both open the same "Side buttons"
 screen. Power stays a setting, as on the 4 Plus.
+Under the drawing: "Press the button you want to change" / "Or tap one below" (owner's go from a mock,
+27 Dec 2026, not in Figma). Boards without a drawing show a round button icon there
+(`EmptyIcon::Button`, `empty-button.svg`, drawn for this) and their rows have no numbers.
+On touch boards a press of a real button opens its row when it is let go, and does nothing else while
+this screen is up: `MappedInputManager::pickButtons` is asked for on every loop pass and lapses by
+itself, so options, the control panel and every other screen get normal buttons. Holding Power still
+turns the device off, Power + Down still takes a screenshot, and the edge swipes and the header's back
+arrow still work. Without touch the buttons move the selection, so there the screen is only the rows.
 Other themes get the rows without art. Rows open `ButtonOptionsActivity` (one class, `Kind` Shortcut / Home / Volume / Power): Kaft list rows
 (bold title, current value at the right, optional description) in the reader menu's style; a row with
 choices opens `ButtonChoiceActivity`, a full screen of radio rows (checked on the current value, a tap
 applies and returns; the list scrolls and opens with the current value in view), an on/off row flips on tap and shows On / Off. Shortcut and Home:
 Tap, Double tap, Long press. Volume ("Volume buttons"): Side buttons (value in short form, sheet in full),
-Orient side buttons (with a description), Page turn long press. Power: Short click, Double click
+Orient side buttons (with a description). Power: Short click, Double click
 (where the board has it), Quick return from links (only while a power action is Links and footnotes) and a locked
 "Hold: Power off" note. The Power button row is gone from the Controls root, so Controls holds Button mapping
 and Vibration. The Home gestures row is gone from the
@@ -670,26 +814,30 @@ the layout only changes page turning in the reader, so "Disabled" shows as "Up/d
 The drawing scales to the free space and the badges keep their size, at the same gap and the same
 fraction of the drawing's height, so they follow the buttons; a 1 design px divider sits above the rows.
 A tap on the header back button vibrates (`MappedInputManager::wasHeaderBackTap`, checked in
-`ActivityManager::loop`). Art: `assets/kaft/icons/button-device.svg` (4 Plus) and
+`ActivityManager::loop`), and so does holding a word in a book or a definition: one pulse, as for a tap
+(owner, 27 Dec 2026). Art: `assets/kaft/icons/button-device.svg` (4 Plus) and
 `button-device-x4pro.svg`, each with its badge positions in `KaftList.cpp` (`kDeviceArt`),
 `badge-*.svg`, `device-badge-*.svg` (Figma exports, node ids in the design),
 generated into `buttonDeviceArt.h` and `kaftIcons.h` by `make_screen_art.py`.
 Theme hook `BaseTheme::drawButtonDevice` (Kaft: `KaftList.cpp`) draws the art at
-the design offsets; `ListRowSpec::muted` and `UiListActivity::rowTrailingIcon/rowMuted`
+the design offsets, with less space around it to make room for the words; `ListRowSpec::muted` and `UiListActivity::rowTrailingIcon/rowMuted`
 carry the locked "Hold" note row of the Power screen. The art sits above the rows, which end flush at the
 bottom (above the bezel inset only) with no line under the last row (`ListRowSpec::divider`).
 
 ### Settings screens (Figma section 328:73153)
 
-Root (`SettingsListActivity`, Figma "Settings"): Browse files, Plugins (the number of installed
-plugins, one `PluginLocations::scanPlugins()` per visit; only while the plugin system is on), System,
-Display, Controls, Library, Connectivity, each with a 24 px icon in the secondary gray
-(`assets/kaft/icons/settings-*.svg`, `plugins.svg`, `advanced.svg`), then the version centred at the
-bottom ("Version " + `CROSSPOINT_VERSION`). Rows start right under the header.
+Root (`SettingsListActivity`, Figma "Settings"; the split of the old Connectivity section is the owner's pick): Browse
+files, Plugins (Off, or the number of installed plugins, one `PluginLocations::scanPlugins()` per visit), Library, Wi-Fi,
+Bluetooth (when compiled in: Off / On / the remote's name while connected), Progress sync (the user name), Display,
+Controls, System ("Version " + `CROSSPOINT_VERSION` as its value, owner's pick): books first, then connections, then
+the reader itself (owner, 30 Dec 2026). Each has a 24 px icon in the secondary gray
+(`assets/kaft/icons/settings-*.svg`, `plugins.svg`, `advanced.svg`). Rows start right under the header. There is no Wi-Fi switch: these readers only turn Wi-Fi on while something needs it (owner's
+pick; Kaft for KOReader shows one on readers that keep Wi-Fi on). Plugins (`PluginCatalogActivity`) has the on/off switch on
+top and "Installed plugins" under it; off shows the switch only.
 
 Sections (`SettingsActivity`): Kaft list rows (`drawThemedRowList`), values in label/medium
 (`UiListActivity::rowValueMedium`), on/off settings as the Figma toggle (`ListRowSpec::toggle`,
-drawn with the reader menu's `kaftReaderToggle`; a description keeps the toggle's column free). A
+drawn with the reader menu's `kaftReaderToggle`; a description runs under the toggle, full width). A
 setting with choices opens `ButtonChoiceActivity` (radio rows), which now also takes runtime
 labels. Rows that don't fit are reached by scrolling.
 Kaft shows only the designed rows: a shared setting with no row here is logged, not shown (other
@@ -698,24 +846,38 @@ themes still list it at the end). Order:
   SD card firmware update, About, Clear reading cache; Check for updates is the button under the list
   (`BaseTheme::drawWideButton`; a list row on boards without touch).
 - Display: Auto warmth, UI font, Show battery % (Always / Hidden in reader / Never: the stored
-  `hideBatteryPercentage` values in the same order), Sleep screen, Time to sleep, Restore light on
-  wake, Quick resume on timeout (with a description), Refresh frequency. UI font opens a screen with
-  Font, Size and Text weight; Sleep screen opens Show and Picture size. Show has three choices,
-  the same as Kaft for KOReader: Book cover, Your own picture (`/sleep.bmp` or a random picture from
-  `/sleep`) and Leave the page as it is (`COVER`, `CUSTOM`, `QUICK_RESUME`). Picture size (Show all of it /
-  Fill the screen, the stored Fit / Crop) shows for the two with a picture. At boot and on every sleep
+  `hideBatteryPercentage` values in the same order), Sleep screen, Time to sleep, Refresh frequency.
+  The light always comes back on wake if it was on; there is no option. UI font opens a screen with
+  Font, Size and Text weight.
+- Sleep screen (`SleepScreenActivity`, one page, owner's pick): Book cover, Clock (only where the reader can wake
+  itself, see "Sleep clock" below), Your own picture, Leave the page as it is (`COVER`, `CLOCK`, `CUSTOM`,
+  `QUICK_RESUME`). The options of the chosen one sit under it, each with the child arrow in front and a line below, also
+  the joined choices (owner, 29 Dec). Book cover: Tiled (the whole cover, with
+  mirrored copies of it in the space left at the edges, Figma 648:18405), Fill (the default) or Fit (`sleepBookCoverSize`). Clock: Book cover in the
+  digits (`sleepClockCover`, where `sleepclock::coverSupported()`) and Light or Dark (`sleepClockDark`). Your own
+  picture: Choose picture (else `/sleep.bmp`, else a random picture from `/sleep` and `/.sleep`; picking a picture
+  inside one of them keeps the random choice; BMP, JPG and PNG) and Fill or Fit (`sleepScreenCoverMode`). Choosing
+  Your own picture with none on the card opens the picker. The mirrored copies are made in the finished image before the
+  panel gets it (`lib/GfxRenderer/MirrorEdges.h`), so tiling adds no refresh. At boot and on every sleep
   `useKaftSleepScreens` moves other saved choices (dark, light, blank, transparent, cover + custom) to Book
   cover or Your own picture and turns the cover filter off; Book cover with no book open shows the
-  designed sleep screen, as Dark did. These sub-screens are `SettingsGroup` pages of `SettingsActivity`.
+  designed sleep screen, as Dark did.
 - Controls: Button mapping ("N options", one per button), Haptic feedback ("On touch, low"), which
   opens Vibrate and Intensity.
-- Library: Use book metadata, Refresh library ("Tap to refresh"). Not on the device any more (still
+- Library: Show books as, Use book metadata, Books folder (`booksFolder`, default the whole card: the only folder the
+  Library searches, `util/BooksFolder.h`), Hidden books (cover, title and author, like Library rows), Refresh library
+  ("Tap to refresh"). Not on the device any more (still
   saved and on the web page): Hide new files in recent and Clear read books from recent list (the
   Kaft shelves ignore them) and Move finished books to read folder (it still moves finished books to
   `/read` when on; hidden until the owner decides).
-- Connectivity: Wi-Fi networks, Bluetooth page turner (Off / On / the remote's name while
-  connected), CrossPoint sync (the user name), OPDS servers ("N servers"), Plugins (Enabled /
-  Disabled, a radio screen).
+- Picking a folder or file (`FileBrowserActivity`, Figma 679:29857): in a picker a tap on a folder's left part selects it
+  and a tap on the triangle, behind a divider, opens it (`ListRowSpec::into`); where only files can be chosen the whole row
+  opens it. With buttons, holding Confirm opens a folder.
+
+Light steps (`src/util/LightSteps.h`): brightness has 17 levels, 0, 1, 2, 3, 5, 7, 10, 15, 20, then tens, in the panel, in
+its slider and in side swipes. 0% is the light off (owner, 30 Dec): the lamp button brings back
+the level from before the drag or swipe, or 1% after stepping down with the minus button. Where a slide switch
+turns the light on and off, 1% stays the lowest. Warmth reads 0 to 10 and stores 0 to 100%.
 
 Auto warmth (`src/util/AutoWarmth.*`, Display > Auto warmth): the frontlight warmth follows the local
 clock. Day level from the reset hour to the start hour, a straight rise to the peak level at the peak
@@ -731,23 +893,31 @@ one. Turning auto warmth off restores the saved warmth (`frontlightWarmth`,
 file. Six new keys: `autoWarmthEnabled`, `autoWarmthDayLevel`, `autoWarmthStartHour`,
 `autoWarmthPeakHour`, `autoWarmthPeakLevel`, `autoWarmthResetHour` (missing keys load their
 defaults, so no settings version change).
-The screen's header shows the live warmth ("40%") at the right of the title, in the reader
+Night mode at night shows its hours under its label ("22:00 to 06:00": from the peak hour to the reset hour).
+The screen's header shows the live warmth ("4") at the right of the title, in the reader
 sub-header's value style (`BaseTheme::drawValueHeader`, `KaftHeader.cpp`). It redraws when the
 warmth changes while open; `onSettingsChanged` applies the schedule at once so a changed setting
 needs one redraw.
 
 Sub-screens without a Figma frame (designed in the same language, for the owner to review):
 - Single choices are `ButtonChoiceActivity` radio screens: Language (every language in its own
-  name), Time to sleep (1, 2, 5, 10, 15, 20, 30 min, Never, plus a saved time that is none of
+  name), Time to sleep (1, 2, 5, 10, 15, 30, 60 min, Never, plus a saved time that is none of
   these), Clock > Time zone (the UTC offset as the row value, `setValues`), Daylight saving, Clock
   format. `LanguageSelectActivity` and `TimezonePickerActivity` are gone; `IntervalSelectionActivity`
   has no Settings caller any more.
+- Clock > Date and time (`DateTimeActivity`, no Figma frame yet): Day, Month, Year, Hour and Minute
+  rows, each a radio list. A choice writes the RTC at once as local time (`HalClock::setUtc`, which
+  NTP sync now uses too; seconds reset to 0) and sets `clockHasBeenSynced`. The Clock row shows the
+  date ("20 December 2026"), or "Not set". Years 2024-2045. The simulator has no `setUtc`, so there
+  a choice only shows "Could not set the clock".
 - Lists use the designed rows, flush under the header (`setThemedListMargins`), with values in
   label/medium and on/off rows as toggles: Clock, Keyboard layouts, Button options. Long lists
-  scroll, with the row that does not fit cut off at the bottom. A radio screen opens with the
+  scroll, with the row that does not fit cut off at the bottom. Keyboard layouts can be any single language; only the
+  last one that is on is locked. Sign-in, network and
+  URL fields also offer English (`InputType` other than `Text`), and URL fields open on it. A radio screen opens with the
   cursor on the current choice.
 - The Language list shows each language's English name as the row's value (a table in
-  `SettingsActivity.cpp`, not translated; none for English and Orangutan). A new language needs a row
+  `src/util/LanguageNames.cpp`, not translated; Keyboard layouts uses it too; none for English and Orangutan). A new language needs a row
   there. Refresh frequency marks 15 pages "Default" (`openChoice`'s `defaultIndex`). Button options
   rows wrap their description in full, up to six lines (`rowSubtitleLines`).
 - Languages whose own name Allo cannot draw sit at the bottom of the list under "Unsupported
@@ -760,6 +930,9 @@ Sub-screens without a Figma frame (designed in the same language, for the owner 
 - OPDS server fields: the "For Calibre, add /opds to your URL" hint is the URL row's description.
   A Kaft row with a description draws its value (or toggle) on the title line and the description
   under both.
+- Each OPDS server field is saved when its keyboard is confirmed. There is no Save button, so the status
+  line says "Server saved" (`OpdsSettingsActivity::saveServer`). From the first save on, the header shows
+  the server's name instead of "Add server".
 - Flow screens share one layout (`src/components/StatusMessage.*`): the header, then a title
   (heading, 16 px SemiBold) and a body (15 px) centred in the free space, a progress bar under them
   while working, and a wide button at the bottom where the screen asks to confirm (Check for
@@ -767,30 +940,57 @@ Sub-screens without a Figma frame (designed in the same language, for the owner 
   the old confirm popups; Back cancels (`statusConfirmInput`). Result screens still close on a tap anywhere or Back. Used by
   `OtaUpdateActivity`, `SdFirmwareUpdateActivity`, `ClockSyncActivity` and
   `KOReaderAuthActivity`.
-- Message screens (Figma "Error" frames, e.g. 484:33414): the same layout with a 96 px icon in the
-  tertiary gray above the title (18 SemiBold) and a line (14, secondary), centred under the header (or
-  the whole screen when there is no header) and, optionally, a bottom band: a 310 x 40 solid button 16
-  px from the sides and bottom (`drawStrongButton`, the black plate). The icon draws through
-  `drawEmptyState`, so the Library empty screens and these share one drawing; the icons are
-  `assets/kaft/icons/empty-*.svg` (sd-card, image, error = x in a circle, wifi, wifi-failed, lock, sync,
-  cloud, list, plugins, settings, crosspoint) and `BaseTheme::EmptyIcon`. API in
-  `src/components/StatusMessage.h`: `drawMessageScreen(renderer, icon, title, body, buttonLabel,
-  withHeader)`, or `drawStatusMessage(..., reserveBelow, icon)` for the flow screens, then
-  `statusConfirmInput` for the button. Without an icon (or off Kaft) the old heading-and-body layout
-  is used. The message area ends at the top of the button band (was 16 px higher before). Done so far:
-  No SD card (`FullScreenMessageActivity`, from `main.cpp`), Image that cannot be read
-  (`BmpViewerActivity`), Book that fails to open (`EpubReaderActivity::showBuildError`), SD card
-  firmware update failed, Check for updates: no update available / update failed.
+- Message screens (Figma "Error" frames, e.g. 484:33414): the same layout with a 96 design px icon in the
+  tertiary gray above the title (18 SemiBold) and a line (14, secondary), centred under the header
+  (or the whole screen when there is no header) and, optionally, a bottom band: a 310 x 40 solid
+  button 16 px from the sides and bottom (`drawStrongButton`, the black plate). The icon draws
+  through `drawEmptyState`, so the Library empty screens and these share one drawing; the icons are
+  `assets/kaft/icons/empty-*.svg` (sd-card, image, error = x in a circle, wifi, wifi-failed, lock,
+  sync, cloud, list, plugins, settings, crosspoint, usb, logo = the Kaft logo, refresh, clock; the
+  last three are the 24 px components scaled up) and `BaseTheme::EmptyIcon`. On Kaft the progress
+  bar under a message is the Library card's thick bar (8 px, rounded, gray track and black fill, 278 px
+  wide, no percent label; `drawStatusProgress`). API in `src/components/StatusMessage.h`:
+  `drawMessageScreen(renderer, icon, title, body, buttonLabel, withHeader)`, or
+  `drawStatusMessage(..., reserveBelow, icon)` for the flow screens, then `statusConfirmInput` for
+  the button. Without an icon (or off Kaft) the old heading-and-body layout is used. The message
+  area ends at the top of the button band (was 16 px higher before). Done so far: No SD card
+  (`FullScreenMessageActivity`, from `main.cpp`), Image that cannot be read (`BmpViewerActivity`),
+  Book that fails to open (`EpubReaderActivity::showBuildError`), SD card firmware update
+  (validating, confirm and complete: Kaft logo; updating: refresh) and failed, Check for updates:
+  checking, new version and complete (Kaft logo), updating (refresh), no update available / update
+  failed, Sync clock: syncing and synced (clock), KOSync sign-in: signing in (CrossPoint), KOReader
+  sync: no credentials (lock). While a firmware update is written, the progress is drawn at most once
+  every 3 s and the writing waits for each frame (`UPDATE_PROGRESS_INTERVAL_MS`; why:
+  `docs/eink-refresh.md`). While Check for updates downloads, it shows the size in MB with two
+  decimals ("0.53 / 5.34 MB"). Titles on these screens have no trailing "...". The dropped dots
+  (also "Downloading") are a Kaft change to shared translation files, so CrossPoint merges may
+  conflict on those lines.
 - Clear reading cache has no screen of its own: an action sheet over Settings (title, "All reading
   progress will be lost", a Clear button with the trash icon), then the status line: "Clearing cache"
   while it works, "Cache cleared" or "Couldn't clear cache" after (`SettingsActivity::confirmClearCache`,
   `clearAllBookCaches` in `util/BookCacheUtils.cpp`).
 
+- The clock is set on every Wi-Fi join, not only the first: `trustedtime::startSync()` asks for the
+  time in the background and the main loop writes the answer to the clock chip (`takeSynced`,
+  `HalClock::setUtc`). The Plus was minutes off because one sync had to last forever. Settings > Wi-Fi
+  restarts the reader right after the join, so there it waits for the time first ("Setting the clock" in
+  the status row, 8 s at most). Back on Settings with Wi-Fi off, the status row says "Network saved"
+  for 3 s (Tim's choice, 26/12/2026; no Figma frame).
+- Plus USB cable: the USB data lines go off once the charger has seen no power for 1.5 s, and back on as
+  soon as it does (`updateUsbLines` in `lib/hal/HalGPIO.cpp`). With them always on, a USB-C computer gave
+  an awake reader no power: no charging battery and no serial port until a sleep and wake.
+- Plus Wi-Fi memory: a start-up scratch table in epdiy held 17 KB of the internal RAM Wi-Fi needs. The
+  Plus build replaces that function (`src/platform/S31WaveformTrim.cpp`, `test/test_waveform_trim.py`).
+- Plus processor speed: the prebuilt core checks the end of the stack with a CPU watchpoint, which CrossPoint
+  measured as making plain code take about 1.7 times the cycles. The Plus build turns it off
+  (`src/platform/S31StackWatchpoint.cpp` and two flags in `metalio_eink4_plus`, from CrossPoint #4938). The
+  hardware stack guard and FreeRTOS's canary stay on. To undo it, remove the file and both flags.
 - Clock > Sync clock now (Figma comment on "Clock synced"): with Wi-Fi already up, Kaft draws no screen.
   "Setting the clock" goes in the status row over the Clock screen while it syncs, then the screen
   closes and the row shows "Clock synced" for 3 s (`ClockSyncActivity`, `quiet`). No Wi-Fi and a failed
   sync stay message screens (wifi-failed and error icons). When Wi-Fi had to be joined first the sync
-  tears Wi-Fi down by restarting, so that path still shows the old full-screen result.
+  tears Wi-Fi down by restarting, so that path still shows the old full-screen result. Back or a tap there opens
+  the Clock screen again after the restart (`silentRestartToClockSettings`); a swipe home goes home.
 - About (Figma "About, page 1"): the first row is the Kaft logo (`UIIcon::KaftMark`), "Kaft", the site
   "maxvoltar.com/kaft" as the value and the description "A CrossPoint fork redesigned from scratch."
   (`AboutActivity`, `STR_ABOUT_KAFT_DESC`). The other labels stay English on purpose.
@@ -827,7 +1027,12 @@ are still removed by Clear reading cache. Not measured here (no build): compare 
 - Sync result in the reader (`KOReaderSyncActivity`): "No remote progress found" is a message screen with
   the CrossPoint icon and an "Upload local progress" button (the button rect takes the tap, Confirm still
   uploads); "Sync failed" uses the sync icon and shows the reason as the line.
-- OPDS servers (`OpdsServerListActivity`): the Kaft header has a "+" box (`BaseTheme::drawAddHeader`,
+- Document matching starts on Binary, as in KOReader and Kaft for KOReader (CrossPoint: Filename), and is
+  the first choice. Configs from before move to Binary once (`kaftBinaryDefault` in koreader.json); a later
+  choice of Filename stays. When the server has nothing under the chosen id, the other id is asked too, also
+  with Ask every time and Sync on sleep (`syncEngine::pull`), so progress saved before the change is found.
+- OPDS servers (`OpdsServerListActivity`) open from the OPDS row under the Library's + (Add books), always as this list: a tap
+  opens the catalog, holding a server edits it. The Kaft header has a "+" box (`BaseTheme::drawAddHeader`,
   `KaftHeader.cpp`, plain plus from `icon_cc_plus`) instead of an "Add server" row. Servers have the cloud
   icon; the two settings sit under a "Settings" heading, with the folder icon and a file icon, and show their
   current choice as the row value. Other themes keep the old rows.
@@ -849,6 +1054,8 @@ are still removed by Clear reading cache. Not measured here (no build): compare 
 - USB drive (`UsbDriveActivity::drawKaftMessage`, Figma 509:39182, 509:39270, 509:39413): message screens with
   the USB icon (`empty-usb.svg`, Figma usb 1:261), or the error icon when the drive fails. "USB drive
   connected" has a third line (`drawEmptyState`'s `lead`: 15 px, ink) between the title and the body.
+  Starting USB drive marks the library index as out of date (`markLibraryIndexDirty`), so the Library looks
+  for new, changed and removed books the next time it opens (right after the restart that ends USB drive).
 - Control panel without Bluetooth: the two other tiles stretch to fill the row; they keep the height.
 - Catalog errors (`CatalogActivity::buildStatusScreen`): one message screen for all catalog states: icon from
   `errorIconFor` (lock for credentials, cloud for feed and download failures, list for an empty catalog,
@@ -856,7 +1063,7 @@ are still removed by Clear reading cache. Not measured here (no build): compare 
   button retries now (a tap elsewhere does nothing). Retry after a failed OPDS download downloads the same
   book again (`retryDownload`); after other failures it reloads the feed.
 - Plugins picker (`PluginCatalogActivity`): themed rows with the plugin icon and a trailing triangle on rows
-  that open something; "No plugins" is the plugins message screen without a button.
+  that open something.
 - Plugin read-me and the full OPDS description use the shared text viewer, which already draws the Kaft header.
 
 ### Status line (waiting states, step 1)
@@ -869,7 +1076,7 @@ patterns B and E).
   keeps a message for the next redraw (no refresh of its own); `show()` paints
   it now for work that blocks the main loop (clears the strip, draws, one fast
   refresh: on the E-Ink 4 Plus only the changed pixels move). Two tones:
-  Working (secondary gray #5c5b59) and Note (primary). A note set with
+  Working (secondary gray #5c5b59) and Note (primary). The text has the clock's weight. A note set with
   `NOTE_MS` (3 s) clears itself; on main UI screens the main loop then redraws
   so the clock comes back (`expiredSinceDrawn` in `src/main.cpp`).
 - Main UI: the message replaces the clock in the centre of the header status
@@ -886,6 +1093,11 @@ patterns B and E).
   `KaftTheme::drawStatusBar`), or, with no status bar text row, a strip at the
   bottom edge. Notes in the reader are drawn into the page's own frame and
   leave with the next page turn, never with a refresh of their own.
+- `show()` in the reader goes by what is on the screen: while that still has a
+  header status row (the Library a book opens from, the reader menu or its
+  chapter list), the message takes the clock's place there, in that screen's
+  orientation (`headerRowDrawn`, `bookPageDrawn`). A first open (no cache yet) also keeps a
+  copy of the screen under it, because loading the book lends the framebuffer.
 - Chapter builds: "Preparing this chapter" at once when the build is known to
   be long, else after 1 s. The build lends the framebuffer and gets it back
   white, so the page is copied to PSRAM first (`takeBuildPageSnapshot`, 104 KB,
@@ -925,10 +1137,11 @@ patterns B and E).
   and the full refresh after a build pill; reader notes and the Bluetooth note
   take the status bar title there. They lose the bookmark toast, "Going to
   sleep", the Wi-Fi connecting screen and the sync step screens like Kaft, and
-  `set()` notes (Settings library refresh, OPDS save errors) show nothing.
+  `set()` notes (Settings library refresh, OPDS save notes) show nothing.
 - No waiting message anywhere ends in an ellipsis or says "Loading" (owner, 20 Dec 2026): the English
   copy was rewritten in reader words ("Getting the list", "Setting the clock", "Signing in") and the
-  ellipsis removed from every language file.
+  ellipsis removed from every language file. One exception: "Opening book…" (owner, 30 Dec 2026). The
+  Kindle and Kobo version adds a percentage; this one doesn't know how far it is.
 - Copy: "One moment" (restarts, setting a sleep cover) is the one generic
   message; nothing more specific is true there.
 - Unused strings left in `english.yaml` (`STR_LOADING_POPUP`,
@@ -970,35 +1183,90 @@ One codebase for both boards; see `X4PRO-NOTES.md` for the full write-up.
   `src/components/KaftShade.h`, after Figma's UI tokens). On a 16-gray panel
   each token has the design's finer level (placeholder 1, divider 3, track 4,
   tertiary 6, secondary 10, strong 13); on a four-tone panel the nearest of
-  Figma's "4 shades" (0, 5, 10, 15). List row icons are icon/secondary, and
+  Figma's "4 shades" (0, 5, 10, 15), except `ICON_TERTIARY` (see below). List row icons are icon/secondary, and
   icon/primary on a highlighted row; the missing-cover icons are
   icon/secondary (`drawRowIcon`, `kaftBookCover`). `CROSSPOINT_GRAY_UI_4TONE` (in
-  `lib/hal/HalDisplay.h`, X4 Pro) picks the set at build time. Figma's "Gray"
+  `lib/hal/HalDisplay.h`, every reader with gray menus but the Plus) picks the set at build time. Figma's "Gray"
   collection has both sets as modes, "16 grays (Metalio)" and "4 grays (X4
   Pro)"; the UI tokens alias it. The "4 grays" mode shows the tokens' X4 Pro
   values. The panel itself rounds any other level (text edges, covers, veils)
   as 0-2 white, 3-7 light, 8-12 dark, 13-15 black (`displayGray4Frame`), so
   levels 1 and 2 show as white on the X4 Pro. Night frames in Figma set
-  "4 shades" to its warm Dark mode.
-- Grays: the X4 Pro has four tones. Gray UI frames are on for it; each level
+  "4 shades" to its warm Dark mode. One token is asked for at draw time because
+  inverted colors need another level: `KaftShade::placeholder()` (plates; level 4 on the
+  Plus, as level 1 inverted is all but black). The second layer of icons (`ICON_TERTIARY`) is
+  dark gray on the X4 Pro, where the light gray is too faint for small shapes (owner's feedback,
+  27 Dec). Dividers were too until 29 Dec: the owner then picked the light gray of a calm redraw.
+- Grays: the X4 Pro, Seeed Sticky, BOOX Picco, Metalio E-Ink 4 and EEGO A4 have four tones, the M5 Paper
+  Mono three. Only the X4 Pro's are seen on a reader, see `docs/eink-refresh.md` (also for how to turn
+  them off on one reader). Gray UI frames are on for them; each level
   (text edges included) goes to the nearest tone, flat (`displayGray4Frame` in
-  `lib/GfxRenderer/GfxRenderer.cpp`). A new screen or a change in more than
-  25% of panel rows (`kDirectChangedRowsPercent`, per-row checksums in
-  `smallGray4Change`) uses the panel's Direct gray waveform: clean, one full
-  flash. A smaller change uses the overlay path (differential B/W base, then
-  a gray pass) with no flash; after a Direct frame the SDK driver continues
-  from its B/W base (`resumeAfterDirectGray`). Scroll steps are marked
-  (`markScrollFrame`) and take the overlay path once a frame is recorded; one
-  Direct frame follows about 1.2 s after the last step (`scrollSettleDue`).
+  `lib/GfxRenderer/GfxRenderer.cpp`). A change of up to 60% of
+  the pixels (`kHeldChangedPercent`, measured by `grayChangePercent`) is a Held
+  pass: it drives only pixels that change, so grays elsewhere do not blink (UC8179 and
+  UC8279; not yet tried on a UC8279 reader). A
+  larger change, a screen the driver does not know, a requested clean refresh, or a
+  change of 10% or more once Held passes add up to 200% uses the panel's Direct gray waveform: clean,
+  one full flash. The first gray frame after a start or sleep is a clean black and white
+  refresh and then a Held pass. Without the memory for Held passes, a change in more
+  than 25% of panel rows (`kDirectChangedRowsPercent`, `smallGray4Change`) is
+  Direct, and a smaller one uses the overlay path (B/W base, then a gray pass),
+  which takes every gray back to black. Scroll steps are marked
+  (`markScrollFrame`) and are Direct frames on the X4 Pro. The Sticky, Picco and E-Ink 4 have no Direct: there a black and white
+  refresh and a Held pass replace it, and scroll steps are Held. The EEGO A4 and the Paper Mono always take the
+  overlay path (`CROSSPOINT_GRAY_UI_OVERLAY`). See `docs/eink-refresh.md`.
   Covers are dithered between the four
   tones (`recordBitmapGray`); UI never is. Book pages keep CrossPoint's own
   anti-aliased path, except while the reader menu sheet is open: then the page
   is drawn into the sheet's gray frame, so a setting change does not flash.
 - Header: the bezel covers the top 9 panel rows, so the X4 Pro's
   `headerOffsetY` is 7 (SDK `BoardConfig.h`).
-- Touch: the pressed state waits 400 ms on the X4 Pro (`MappedInputManager.h`).
-- Font size sheet: real points, `readerSizeSteps` / `readerSizeLabel` in
-  `src/ReaderFontSizes.cpp`. The stored size stays in the 150 DPI unit.
+- Touch: the pressed state waits 400 ms on the four-tone readers (`MappedInputManager.cpp`). All but
+  the X4 Pro had 90 ms before they got gray menus.
+- Font size sheet: real points, 4 to 22 on every reader with a known density, `readerSizeSteps` / `readerSizeLabel` in
+  `src/ReaderFontSizes.cpp`. Half points up to 16, whole points above (owner's request, 29 Dec: the step from 9 to 10
+  was too big). The stored size is `fontSizeEighths`, eighths of the 150 DPI unit, because half a real point on the
+  X4 Pro is 0.73 of that unit; `fontSize` in the settings file stays the nearest whole one for older firmware.
+- Sleep clock (`src/util/SleepClock.cpp`, the Plus and the X4 Pro): the Clock sleep
+  screen, hours above minutes, the same design as Kaft for KOReader's
+  `ui/kaft/clockdigits.lua` (outlines, rounded corners and the 32/556 margin
+  are a straight port), with strokes 10% thicker (`STROKE`, owner's pick, 26 Dec).
+  On the X4 Pro the digits' edge pixels take the panel's two grays by how much of
+  them the digit covers (`DigitRows`), so each update ends with a black-and-white
+  refresh and a short gray pass. Book cover in the digits (owner's request, 27 Dec)
+  goes the same way: the cover is dithered to the four tones, without the paper's own
+  tone, inside the strokes (`coverRow`). It costs a read from the card every minute. The device sleeps
+  with an ESP timer set for a second past the next minute (`armWake`). At boot,
+  before anything else, `wakeIfDue` handles a timer wake: it reads the RTC,
+  updates only the digits that changed (`showChanged`; a clean refresh of all
+  four once an hour, against ghosting) and sleeps again, without loading
+  settings, fonts or the card. The panel lost its memory, so the wake first
+  gives it the digits on the glass, with `cleanupGrayscaleWithFrameBuffer`:
+  the X4 Pro's panel drivers ignore `setGlassFrame`. The box of a changing digit
+  goes to the opposite of the new frame first, then to the new frame, so it
+  blinks once. Driven straight from the old digit, its strokes stayed visible and
+  the new digit came out lighter than its neighbors (seen by the owner, 28 Dec). The
+  hourly clean refresh shows the opposite too, then takes the same last two steps
+  (`showAll`), so all digits get the same grays. Unchanged digits get no gray pass, or their grays would
+  get lighter every minute. The state lives in RTC
+  memory (`RTC_DATA_ATTR`): digits on the glass, style, 12-hour, orientation
+  and the time zone rule. A power key press during that redraw restarts into
+  a normal wake. The simulator draws the clock but does not wake.
+- Sleep clock on the Plus: with Clock chosen the Plus deep sleeps instead of
+  cutting its power (`HalPowerManager::sleepWithRailsOn`; other sleep screens
+  still cut it). The screen and radio rails stay on between wakes: with them cut
+  the chip reset itself and used more battery (38 against 17 mAh an hour,
+  measured). A minute update gives EPDiy the digits on the glass, then drives
+  every pixel in the box around the changed digits with the full GC16 table
+  (`epdiyGc16AreaNextFrame` in the SDK's `EpdiyDriver.cpp`); driving only the
+  changed pixels left outlines. The two pixels around that box get four pushes of
+  the paper's own color with the box's last ones (`RimSteps`): without them a thin
+  light line followed the box on the dark clock (seen on the reader, 29 Dec 2026;
+  the fix is not seen on a reader yet). A wake draws in panel pixels (`PhysicalScope`),
+  as bedtime does. Book cover in the digits: at bedtime the cover is cropped and
+  scaled to the box of the four digits (`digitsArea`), its tones near the paper
+  are moved away from it, and it is kept in
+  `/.crosspoint/sleep-clock-cover.bin` (about 416 KB) for the wakes.
 
 ## Tools this needs
 
@@ -1140,3 +1408,7 @@ CROSSPOINT_SIM_WINDOW_SCALE=0.75 ~/.local/bin/pio run -e simulator_metalio_eink4
   and a JPEG scale fix. It is pinned to a commit in
   `platformio.simulator.ini`. When CrossPoint's simulator moves on, merge it
   into that branch, push, and move the pin.
+- For Kaft 1.2, the desktop build skips the S31 stack watchpoint and display
+  waveform code. The second patch in `scripts/simulator_patches/` adds the
+  Wi-Fi mode alias and the new grayscale capabilities to the pinned simulator.
+  It reports the hardware-only Held refresh mode as unsupported.

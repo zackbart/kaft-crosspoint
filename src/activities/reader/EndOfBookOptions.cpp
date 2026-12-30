@@ -4,7 +4,9 @@
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
+#include <HalStorage.h>
 #include <I18n.h>
+#include <Logging.h>
 
 #include <algorithm>
 
@@ -16,9 +18,11 @@
 #include "activities/Activity.h"
 #include "components/FocusVisibility.h"
 #include "components/MaskIcon.h"
+#include "components/StatusLine.h"
 #include "components/UITheme.h"
 #include "components/themes/kaft/KaftTheme.h"
 #include "fontIds.h"
+#include "util/BookThumbs.h"
 #include "util/ButtonNavigator.h"
 #include "util/NextBookFinder.h"
 
@@ -32,9 +36,19 @@ std::string displayName(const std::string& filename) {
   const auto pos = filename.rfind('.');
   return filename.substr(0, pos);
 }
+
+// Kaft end screen covers: three across, 16 px from the sides and apart (Figma 93 x 139).
+int kaftCoverWidth(const GfxRenderer& r) {
+  const Rect content = UITheme::getContentArea(r);
+  return (content.width - 4 * designToLogical(r, 16)) / 3;
+}
 }  // namespace
 
 EndOfBookOptions::EndOfBookOptions(GfxRenderer& renderer) : UiAppHost(renderer), renderer(renderer) {}
+
+EndOfBookOptions::~EndOfBookOptions() {
+  if (coverWork.load(std::memory_order_acquire)) statusline::clear();  // "Making covers" stays otherwise
+}
 
 void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
   if (isLoaded.load(std::memory_order_acquire)) {
@@ -54,11 +68,56 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
     resetUi();
     app.on(ACTION_ROW, &EndOfBookOptions::onRowEvent, this);
     app.setScreen(&EndOfBookOptions::listScreen, this);
+    if (GUI.hasRowList()) {
+      std::vector<std::string> paths;
+      paths.reserve(names.size());
+      for (size_t i = 0; i < names.size(); ++i) paths.push_back(fullPath(i));
+      bookNames = lookUpBookNames(paths);
+    }
     buildRowItems();
+    if (GUI.hasRowList()) findCovers();
   }
   // Release-publish so the main task, which gates all access on isLoaded, never
   // observes a partially built list (rowItems/rowLabels included)
   isLoaded.store(true, std::memory_order_release);
+}
+
+// Thumbs at the Library grid's size (as bookGridThumbHeight: 5/3 of the cover width), so a
+// book the grid has shown has its cover already. The missing ones are made after the screen
+// shows, by makeNextCover(), with "Making covers" in the status line meanwhile.
+void EndOfBookOptions::findCovers() {
+  using Cover = BaseTheme::ListRowSpec::Cover;
+  thumbPixels = UITheme::coverThumbPixels((kaftCoverWidth(renderer) * 5 + 2) / 3);
+  bool pending = false;
+  for (size_t i = 0; i < MAX_SUGGESTIONS; ++i) {
+    thumbs[i].clear();
+    coverStates[i] = Cover::Missing;
+    if (i >= names.size()) continue;
+    thumbs[i] = bookthumbs::thumbPath(fullPath(i), thumbPixels);
+    if (thumbs[i].empty()) continue;
+    coverStates[i] = Storage.exists(thumbs[i].c_str()) ? Cover::Art : Cover::Pending;
+    pending = pending || coverStates[i] == Cover::Pending;
+  }
+  if (pending) statusline::set(tr(STR_STATUS_MAKING_COVERS));
+  coverWork.store(pending, std::memory_order_release);
+}
+
+bool EndOfBookOptions::makeNextCover() {
+  using Cover = BaseTheme::ListRowSpec::Cover;
+  if (!isLoaded.load(std::memory_order_acquire) || !coverWork.load(std::memory_order_acquire)) return false;
+  for (size_t i = 0; i < names.size() && i < MAX_SUGGESTIONS; ++i) {
+    if (coverStates[i] != Cover::Pending) continue;
+    const unsigned long start = millis();
+    bookthumbs::Result result;
+    bookthumbs::makeOrMark(fullPath(i), thumbs[i], thumbPixels, &result);
+    LOG_INF("EOB", "cover %d px: %lu ms (%s)", thumbPixels, millis() - start, names[i].c_str());
+    coverStates[i] = result == bookthumbs::Result::Made ? Cover::Art : Cover::Missing;
+    return false;
+  }
+  // All done: one redraw brings the covers in and takes the status line away.
+  coverWork.store(false, std::memory_order_release);
+  statusline::clear();
+  return true;
 }
 
 // Populates rowLabels/rowItems from names + the trailing "Home" row. Called
@@ -67,7 +126,7 @@ void EndOfBookOptions::buildRowItems() {
   rowCount = 0;
   for (const auto& name : names) {
     if (rowCount >= MAX_ROWS) break;
-    rowLabels[rowCount] = displayName(name);
+    rowLabels[rowCount] = rowCount < bookNames.size() ? bookNames[rowCount].title : displayName(name);
     fui::ListItem item;
     item.label = rowLabels[rowCount].c_str();
     item.actionValue = static_cast<int16_t>(rowCount);
@@ -144,21 +203,15 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   }
 
   // Selection movement on the standard list navigation buttons (side Up/Down plus front
-  // Left/Right, orientation swap included). It follows the reader's page-turn semantics
-  // (press-triggered by default, release-triggered when a long-press behavior is
-  // configured, same rule as ReaderUtils::detectPageTurn). This matters on entry: with
-  // press-triggered turns, the press that turned the final page already fired in the
-  // reader, and its release must not double-fire into this menu.
-  const bool usePress = SETTINGS.longPressButtonBehavior == CrossPointSettings::OFF;
-  const auto triggered = [&](const MappedInputManager::Button button) {
-    return usePress ? input.wasPressed(button) : input.wasReleased(button);
-  };
+  // Left/Right, orientation swap included). It acts on the press, as page turns do
+  // (ReaderUtils::detectPageTurn): the press that turned the final page already fired in
+  // the reader, and its release must not double-fire into this menu.
   const int itemCount = static_cast<int>(names.size()) + 1;  // + "Home" entry
-  if (triggered(MappedInputManager::Button::NavPrevious)) {
+  if (input.wasPressed(MappedInputManager::Button::NavPrevious)) {
     selector.store(ButtonNavigator::previousIndex(selectedIndex, itemCount), std::memory_order_relaxed);
     return Action::Redraw;
   }
-  if (triggered(MappedInputManager::Button::NavNext)) {
+  if (input.wasPressed(MappedInputManager::Button::NavNext)) {
     selector.store(ButtonNavigator::nextIndex(selectedIndex, itemCount), std::memory_order_relaxed);
     return Action::Redraw;
   }
@@ -249,7 +302,7 @@ void EndOfBookOptions::renderKaft(GfxRenderer& r) {
   if (covers) {
     const int side = D(16);
     const int gap = D(16);
-    const int cellW = (content.width - 2 * side - 2 * gap) / 3;
+    const int cellW = kaftCoverWidth(r);
     const int coverH = cellW * 3 / 2;  // Figma 93 x 139
     const int coverY = footerY - coversH;
     constexpr int kFont = UI_10_FONT_ID;
@@ -272,12 +325,15 @@ void EndOfBookOptions::renderKaft(GfxRenderer& r) {
         }
         continue;
       }
-      // No cover is made here: the end screen shows the gray placeholder until the book has one.
-      kaftBookCover(r, Rect(x, coverY, cellW, coverH), BaseTheme::ListRowSpec::Cover::Missing, nullptr);
+      // Gray until its thumb is made (makeNextCover).
+      kaftBookCover(r, Rect(x, coverY, cellW, coverH), coverStates[i], thumbs[i].c_str());
       const std::string title = r.truncatedText(kFont, rowLabels[i].c_str(), cellW, EpdFontFamily::BOLD);
       const int titleW = r.getTextWidth(kFont, title.c_str(), EpdFontFamily::BOLD);
       const int textY = coverY + coverH + D(8) + (lineH - r.getLineHeight(kFont)) / 2;
       r.drawText(kFont, x + (cellW - titleW) / 2, textY, title.c_str(), true, EpdFontFamily::BOLD);
+      const std::string author = r.truncatedText(kFont, bookNames[i].author.c_str(), cellW);
+      const int authorW = r.getTextWidth(kFont, author.c_str());
+      r.drawText(kFont, x + (cellW - authorW) / 2, textY + lineH, author.c_str());
       if (cursor && static_cast<int>(i) == selected) {
         const int m = D(4);
         r.drawRoundedRect(x - m, coverY - m, cellW + 2 * m, coverH + D(8) + 2 * lineH + 2 * m, std::max(1, D(2)), D(8),

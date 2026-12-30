@@ -22,6 +22,8 @@ Tone currentTone = Tone::Working;
 uint32_t until = 0;  // millis() when a held note ends; 0 = held until clear()
 Slot currentReaderSlot;
 Rect titleLane;
+bool headerOnScreen = false;
+GfxRenderer::Orientation headerOrientation = GfxRenderer::Orientation::Portrait;
 uint8_t* keptScreen = nullptr;
 uint32_t keptLoans = 0;  // frameBufferLoanCount() when the copy last matched the framebuffer
 
@@ -79,6 +81,12 @@ void dropScreen() {
   keptScreen = nullptr;
 }
 
+void headerRowDrawn(const GfxRenderer& renderer) {
+  headerOnScreen = true;
+  headerOrientation = renderer.getOrientation();
+}
+void bookPageDrawn() { headerOnScreen = false; }
+
 void setReaderSlot(const Slot& slot) { currentReaderSlot = slot; }
 void clearReaderSlot() { currentReaderSlot = Slot(); }  // Slot{} fails on Apple clang
 const Slot& readerSlot() { return currentReaderSlot; }
@@ -87,12 +95,12 @@ Rect readerTitleLane() { return titleLane; }
 
 void drawText(const GfxRenderer& renderer, const Rect& rect, const int fontId, const char* text, const Tone tone) {
   if (!text || !text[0] || rect.width <= 0 || rect.height <= 0) return;
-  const std::string shown = renderer.truncatedText(fontId, text, rect.width);
-  const int w = renderer.getTextWidth(fontId, shown.c_str());
+  const std::string shown = renderer.truncatedText(fontId, text, rect.width, EpdFontFamily::BOLD);
+  const int w = renderer.getTextWidth(fontId, shown.c_str(), EpdFontFamily::BOLD);
   if (w > rect.width) return;  // even "…" does not fit
   const int x = rect.x + (rect.width - w) / 2;
   const int y = rect.y + (rect.height - renderer.getLineHeight(fontId)) / 2;
-  renderer.drawText(fontId, x, y, shown.c_str(), true);
+  renderer.drawText(fontId, x, y, shown.c_str(), true, EpdFontFamily::BOLD);
 #if CROSSPOINT_GRAY_UI
   if (tone == Tone::Working && renderer.isGrayFrame()) renderer.tintGray(x, rect.y, w, rect.height, WORKING_LEVEL);
 #else
@@ -113,7 +121,7 @@ void show(GfxRenderer& renderer, const char* text, const Tone tone, const Where 
   }
 
   Slot slot;
-  if (where == Where::Reader && currentReaderSlot.fontId != 0) {
+  if (where == Where::Reader && !headerOnScreen && currentReaderSlot.fontId != 0) {
     slot = currentReaderSlot;
   } else {
     slot.rect = GUI.statusLineSlot(renderer);
@@ -129,8 +137,14 @@ void show(GfxRenderer& renderer, const char* text, const Tone tone, const Where 
   // them; otherwise this frame goes out in black and white, as the pill did.
   const bool ownGrayFrame = !renderer.isGrayFrame() && renderer.grayLevelsCurrent() && renderer.beginGrayFrame();
 #endif
+  // A book opening in landscape has already turned the renderer; the header row it covers has not turned.
+  const GfxRenderer::Orientation orientation = renderer.getOrientation();
+  if (headerOnScreen) renderer.setOrientation(headerOrientation);
   renderer.fillRect(slot.rect.x, slot.rect.y, slot.rect.width, slot.rect.height, false);
   drawText(renderer, slot.rect, slot.fontId, text, tone);
+  // Only the strip changes on the panel, so the icon would keep the state from before the radio started.
+  if (headerOnScreen) GUI.redrawStatusLineIcon(renderer);
+  renderer.setOrientation(orientation);
   markDrawn();
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 #if CROSSPOINT_GRAY_UI

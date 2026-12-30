@@ -194,6 +194,7 @@ void BmpViewerActivity::onEnter() {
   // The decode has no real progress to count; the image replaces the line when it shows.
   statusline::show(renderer, tr(STR_STATUS_OPENING_IMAGE));
   statusline::clear();
+  statusline::bookPageDrawn();  // the image screen has no header row
   if (FsHelpers::hasPngExtension(filePath) || FsHelpers::hasJpgExtension(filePath)) {
     renderer.clearScreen();
     if (!renderImage()) {
@@ -457,7 +458,10 @@ void BmpViewerActivity::doSetSleepCover() {
 
   if (success) {
     sleepImageChanged(destination);
-    if (!transparentMode) SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM;
+    if (!transparentMode) {
+      SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM;
+      SETTINGS.sleepPicture[0] = '\0';  // /sleep.bmp, written above
+    }
     SETTINGS.saveToFile();
     statusline::show(renderer, tr(STR_DONE), statusline::Tone::Note);
   } else {

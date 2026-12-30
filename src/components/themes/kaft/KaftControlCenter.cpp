@@ -8,21 +8,23 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "CrossPointSettings.h"
 #include "KaftTheme.h"
+#include "UiFontIds.h"
 #include "components/MaskIcon.h"
 #include "components/icons/controlCenterIcons.h"
 #include "components/icons/statusBarIcons.h"
-#include "UiFontIds.h"
 #include "fontIds.h"
+#include "util/LightSteps.h"
 
 namespace {
 constexpr int FONT = UI_10_FONT_ID;
-constexpr int SMALL = UI_SMALL_FONT_ID;  // Allo 14 px: Medium tile labels, Regular status lines
+constexpr int SMALL = UI_SMALL_FONT_ID;     // Allo 14 px Medium: a track label too wide for FONT
+constexpr int TILE_FONT = UI_TILE_FONT_ID;  // Allo 14 px, the weight of the reader menu's tiles
 constexpr auto BOLD = EpdFontFamily::BOLD;
-constexpr auto REGULAR = EpdFontFamily::REGULAR;
-constexpr int TILE_GRAY_LEVEL = KaftShade::SECONDARY;  // text/secondary: the status line and icon of an off tile
+constexpr int TILE_GRAY_LEVEL = KaftShade::SECONDARY;  // text/secondary: the status line of an off tile
 int D(const GfxRenderer& r, const int px) { return designToLogical(r, px); }
 
 // `ink` false is paper ink on a dark plate; the secondary gray of two-tone icons
@@ -39,18 +41,30 @@ void iconLevel(const GfxRenderer& r, const MaskArt& art, const Rect& rc, const i
                true, level);
 }
 
-void textAt(const GfxRenderer& r, const int x, const Rect& rc, const char* text, const bool ink) {
-  r.drawText(FONT, x, rc.y + (rc.height - r.getLineHeight(FONT)) / 2, text, ink, BOLD);
+void textAt(const GfxRenderer& r, const int font, const int x, const Rect& rc, const char* text, const bool ink) {
+  r.drawText(font, x, rc.y + (rc.height - r.getLineHeight(font)) / 2, text, ink, BOLD);
+}
+
+constexpr int TRACK_PAD = 12;  // design px, both sides of a track
+
+// The label and value of a track in the tile size where they would touch at full size, which "Auto
+// warmth" does on the X4 Pro. Measured with the widest value, so a drag never changes the size.
+int trackFont(const GfxRenderer& r, const Rect& tr, const char* label) {
+  const int text = r.getTextWidth(FONT, label, BOLD) + r.getTextWidth(FONT, "100%", BOLD);
+  return text + D(r, 2 * TRACK_PAD + 8) > tr.width ? SMALL : FONT;
 }
 
 // Disabled warmth row (auto warmth on). Figma 269:61240: the track fill is fill/track (#acaaa7,
-// level 5), the minus and plus icon/tertiary, label and value text/primary.
+// level 5), the minus and plus icon/tertiary. Label and value are text/secondary, not the design's
+// text/primary, which made the row look switched on.
 #if CROSSPOINT_GRAY_UI_4TONE
 constexpr int DISABLED_FILL_LEVEL = KaftShade::SECONDARY;
+int disabledIconLevel() { return KaftShade::SECONDARY; }  // icon/tertiary is the plate's own gray in four tones
 #else
 constexpr int DISABLED_FILL_LEVEL = 5;
+// icon/tertiary; one step stronger at night, where the plate is a middle gray
+int disabledIconLevel() { return display.isInverted() ? KaftShade::SECONDARY : KaftShade::TERTIARY; }
 #endif
-constexpr int DISABLED_ICON_LEVEL = KaftShade::TERTIARY;  // icon/tertiary
 
 // A flat gray block: black, then tinted (the plate way); a dither where there are no grays.
 void grayBlock(const GfxRenderer& r, const int x, const int y, const int w, const int h, const int level) {
@@ -68,32 +82,43 @@ void grayBlock(const GfxRenderer& r, const int x, const int y, const int w, cons
 }
 
 // Label and value in a track: ink on the gray, paper over the black fill.
-void trackText(const GfxRenderer& r, const Rect& tr, const char* label, const int percent) {
-  char value[8];
-  snprintf(value, sizeof(value), "%d%%", percent);
-  const int pad = D(r, 12);
-  const int valueX = tr.x + tr.width - pad - r.getTextWidth(FONT, value, BOLD);
-  const int fill = tr.width * std::clamp(percent, 0, 100) / 100;
+void trackText(const GfxRenderer& r, const Rect& tr, const char* label, const char* value, const int fill) {
+  const int pad = D(r, TRACK_PAD);
+  const int font = trackFont(r, tr, label);
+  const int valueX = tr.x + tr.width - pad - r.getTextWidth(font, value, BOLD);
   const auto clip = r.getClipRect();
   r.setClipRect(tr.x + fill, tr.y, tr.width - fill, tr.height);
-  textAt(r, tr.x + pad, tr, label, true);
-  textAt(r, valueX, tr, value, true);
+  textAt(r, font, tr.x + pad, tr, label, true);
+  textAt(r, font, valueX, tr, value, true);
   r.setClipRect(tr.x, tr.y, fill, tr.height);
-  textAt(r, tr.x + pad, tr, label, false);
-  textAt(r, valueX, tr, value, false);
+  textAt(r, font, tr.x + pad, tr, label, false);
+  textAt(r, font, valueX, tr, value, false);
   r.setClipRect(clip[0], clip[1], clip[2], clip[3]);
 }
 
-// The same, disabled: the fill in fill/track gray, label and value in text/primary on both sides of it.
-void disabledTrack(const GfxRenderer& r, const Rect& tr, const char* label, const int percent) {
-  char value[8];
-  snprintf(value, sizeof(value), "%d%%", percent);
-  const int pad = D(r, 12);
-  const int valueX = tr.x + tr.width - pad - r.getTextWidth(FONT, value, BOLD);
-  const int fill = tr.width * std::clamp(percent, 0, 100) / 100;
+// The same, disabled: the fill in fill/track gray, label and value in text/secondary on both sides of it.
+void disabledTrack(const GfxRenderer& r, const Rect& tr, const char* label, const char* value, const int fill) {
+#if CROSSPOINT_GRAY_UI_4TONE
   grayBlock(r, tr.x, tr.y, fill, tr.height, DISABLED_FILL_LEVEL);
-  textAt(r, tr.x + pad, tr, label, true);
-  textAt(r, valueX, tr, value, true);
+  trackText(r, tr, label, value, fill);  // the four-tone fill is dark, so its text turns to paper
+#else
+#if CROSSPOINT_GRAY_UI
+  const bool gray = r.isGrayFrame();
+#else
+  constexpr bool gray = false;
+#endif
+  // The gray of the text scales the whole track by 10/15, so the grays under it start 3/2 as dark.
+  grayBlock(r, tr.x, tr.y, fill, tr.height, gray ? DISABLED_FILL_LEVEL * 3 / 2 : DISABLED_FILL_LEVEL);
+  if (gray) grayBlock(r, tr.x + fill, tr.y, tr.width - fill, tr.height, KaftShade::placeholder() * 3 / 2);
+  const int pad = D(r, TRACK_PAD);
+  const int font = trackFont(r, tr, label);
+  const int valueX = tr.x + tr.width - pad - r.getTextWidth(font, value, BOLD);
+  textAt(r, font, tr.x + pad, tr, label, true);
+  textAt(r, font, valueX, tr, value, true);
+#if CROSSPOINT_GRAY_UI
+  if (gray) r.tintGray(tr.x, tr.y, tr.width, tr.height, KaftShade::SECONDARY);
+#endif
+#endif
 }
 
 // A tile label of up to two lines: the break falls after the first word.
@@ -121,18 +146,17 @@ TileLabel splitTileLabel(const char* text) {
 // One line of tile text, centred in the tile. `gray` tints it to the secondary gray.
 void centredText(const GfxRenderer& r, const Rect& box, const int y, const char* text, const bool ink,
                  const EpdFontFamily::Style style, const bool gray) {
-  const int width = r.getTextWidth(SMALL, text, style);
+  const std::string fitted = r.truncatedText(TILE_FONT, text, box.width - 2 * D(r, 4), style);
+  const int width = r.getTextWidth(TILE_FONT, fitted.c_str(), style);
   const int x = box.x + (box.width - width) / 2;
-  r.drawText(SMALL, x, y, text, ink, style);
+  r.drawText(TILE_FONT, x, y, fitted.c_str(), ink, style);
 #if CROSSPOINT_GRAY_UI
-  if (gray && r.isGrayFrame()) r.tintGray(x, y, width, r.getLineHeight(SMALL), TILE_GRAY_LEVEL);
+  if (gray && r.isGrayFrame()) r.tintGray(x, y, width, r.getLineHeight(TILE_FONT), TILE_GRAY_LEVEL);
 #else
   (void)gray;
 #endif
 }
 }  // namespace
-
-constexpr int KAFT_PLATE_LEVEL = KaftShade::PLACEHOLDER;  // surface/placeholder on paper
 
 // A rounded plate in black (`dark`) or the light button gray. Gray frames draw
 // black for smooth corners, then tint it to the design's gray.
@@ -147,7 +171,7 @@ void kaftPlate(const GfxRenderer& r, const Rect& rc, const int radius, const boo
     } else {
       r.fillRect(rc.x, rc.y, rc.width, rc.height, true);
     }
-    if (!dark) r.tintGray(rc.x, rc.y, rc.width, rc.height, KAFT_PLATE_LEVEL);
+    if (!dark) r.tintGray(rc.x, rc.y, rc.width, rc.height, KaftShade::placeholder());
     return;
   }
 #endif
@@ -160,26 +184,25 @@ void kaftPlate(const GfxRenderer& r, const Rect& rc, const int radius, const boo
 }
 
 // A quick-setting tile: icon, then the label (one or two lines) and an optional
-// status line, centred. Off tiles show the icon and status in the secondary
-// gray; on tiles are black with paper ink.
+// status line, centred. Off tiles are light with a black icon and label, and the
+// status in the secondary gray; on tiles are black with paper ink.
 void drawTile(const GfxRenderer& r, const Rect& rc, const int radius, const MaskArt& art, const char* label,
               const char* status, const bool on) {
   kaftPlate(r, rc, radius, true, true, on);
   const int iconSize = D(r, 24);
   const int gap = D(r, 8);
-  const int lineH = r.getLineHeight(SMALL);
+  const int lineH = r.getLineHeight(TILE_FONT);
   const TileLabel lines = splitTileLabel(label);
   const int lineCount = lines.count + (status != nullptr ? 1 : 0);
   const int top = rc.y + (rc.height - (iconSize + gap + lineCount * lineH)) / 2;
-  const MaskArt grayIcon{nullptr, nullptr, art.ink};
-  icon(r, on ? art : grayIcon, Rect(rc.x, top, rc.width, iconSize), !on);
+  icon(r, art, Rect(rc.x, top, rc.width, iconSize), !on);
 
   int y = top + iconSize + gap;
   for (int i = 0; i < lines.count; ++i) {
     centredText(r, rc, y, lines.line[i], !on, BOLD, false);
     y += lineH;
   }
-  if (status != nullptr) centredText(r, rc, y, status, !on, REGULAR, !on);
+  if (status != nullptr) centredText(r, rc, y, status, !on, BOLD, !on);
 }
 
 void KaftTheme::layoutControlCenter(const GfxRenderer& renderer, const ControlCenterSpec& spec,
@@ -246,14 +269,21 @@ void KaftTheme::drawControlCenter(GfxRenderer& renderer, const ControlCenterSpec
     kaftPlate(renderer, tr, radius, false, false, false);
     kaftPlate(renderer, layout.plus[i], radius, false, true, false);
     const bool locked = i == 1 && state.autoWarmth;
-    if (locked) {
-      disabledTrack(renderer, tr, tr(STR_AUTO_WARMTH), state.percent[i]);
-      iconLevel(renderer, icon_cc_minus, layout.minus[i], DISABLED_ICON_LEVEL);
-      iconLevel(renderer, icon_cc_plus, layout.plus[i], DISABLED_ICON_LEVEL);
+    const int percent = std::clamp(state.percent[i], 0, 100);
+    char value[8];
+    if (i == 0) {
+      snprintf(value, sizeof(value), "%d%%", percent);
     } else {
-      const int fill = tr.width * std::clamp(state.percent[i], 0, 100) / 100;
+      lightsteps::warmthText(value, sizeof(value), percent);
+    }
+    const int fill = tr.width * (i == 0 ? lightsteps::brightnessPermille(percent) : percent * 10) / 1000;
+    if (locked) {
+      disabledTrack(renderer, tr, tr(STR_AUTO_WARMTH), value, fill);
+      iconLevel(renderer, icon_cc_minus, layout.minus[i], disabledIconLevel());
+      iconLevel(renderer, icon_cc_plus, layout.plus[i], disabledIconLevel());
+    } else {
       if (fill > 0) renderer.fillRect(tr.x, tr.y, fill, tr.height, true);
-      trackText(renderer, tr, i == 0 ? tr(STR_BRIGHTNESS) : tr(STR_WARMTH), state.percent[i]);
+      trackText(renderer, tr, i == 0 ? tr(STR_BRIGHTNESS) : tr(STR_WARMTH), value, fill);
       icon(renderer, icon_cc_minus, layout.minus[i], true);
       icon(renderer, icon_cc_plus, layout.plus[i], true);
     }
@@ -276,15 +306,7 @@ void KaftTheme::drawControlCenter(GfxRenderer& renderer, const ControlCenterSpec
     drawTile(renderer, layout.tile[i], radius, tileIcon[i], labels[i], status, on);
   }
 
-#if CROSSPOINT_GRAY_UI
-  // Everything below the panel gets a light black veil. The design says 10%,
-  // but that is gray level 2, which the panel reaches by way of near black.
-  // 20% is level 3: about the same on the glass (measured lightness 85 against
-  // 87 of 100) with half the push toward black.
-  if (veil && renderer.isGrayFrame()) {
-    renderer.veilGray(0, layout.bottom, W, renderer.getScreenHeight() - layout.bottom, 200);
-  }
-#else
-  (void)veil;
-#endif
+  // Everything below the panel is dimmed with the same dots as behind the
+  // reader menu and the sheets, with no gray pass.
+  if (veil) renderer.veilDots(0, layout.bottom, W, renderer.getScreenHeight() - layout.bottom);
 }

@@ -55,7 +55,7 @@ On the very first lookup with a dictionary (and again whenever the `.idx` or `.s
 2. **Synonyms** — on a miss, if the dictionary ships a `.syn` file, alternate spellings and irregular forms recorded there are resolved to their headword (e.g. `oxen` → `ox`, `colour` → `color`). All the headwords a synonym points at are shown. This step is skipped if the `.sidx` sidecar could not be built (e.g. transient low memory during indexing); the dictionary otherwise stays usable, and the build is retried the next time it is opened.
 3. **Lowercase** — the index match ignores case for A–Z only. A word with capitals from the Latin-1, Latin Extended-A, Latin Extended Additional (which holds the accented Vietnamese letters, plus `Ơ` and `Ư`), Greek (U+0386–U+03AB) or Cyrillic (U+0400–U+042F) ranges, e.g. `Über`, `Việt` or `Привет` at the start of a sentence, is retried in lowercase, in the index and then in the synonyms. Capitals outside these ranges are not converted. A Greek word in all capitals keeps a regular sigma at its end (`ΟΔΟΣ` becomes `οδοσ`, not `οδος`), so it may not match.
 4. **Stemming** — still no match: common English word forms are retried automatically: possessives and plurals (`dogs` → `dog`, `stories` → `story`) and verb endings (`walked` → `walk`, `running` → `run`, `making` → `make`).
-5. **Not found** — a short popup appears. Touchscreen devices return to reading; buttons-only devices return to word selection.
+5. **Not found** — a page says there is no definition, until Back (a short popup on themes other than Kaft). Touchscreen devices return to reading; buttons-only devices return to word selection.
 
 ## Vocabulary History
 
@@ -67,7 +67,7 @@ Repeated lookups are recorded separately. Positions reflect the reader layout at
 
 ## The Definition Screen
 
-When a word is found, the definition screen shows the matched headword at the top and the definition text below, with a page counter for long definitions. A word that maps to several definitions shows them one after another, each labelled with its headword. Definitions that exceed the remaining size limit are skipped, and later definitions are still considered. If no labelled definition fits, the first definition is shown alone without an extra label.
+When a word is found, the definition screen shows the matched headword at the top and the definition text below, with a page counter for long definitions. A word that maps to several definitions shows them one after another, with an empty line or a headword in between. A definition has its own headword above it only when that differs from the matched headword or from the one above (synonyms). Definitions that exceed the remaining size limit are skipped, and later definitions are still considered. If none fits, the first definition is shown alone.
 
 HTML dictionaries (`sametypesequence=h`) and XDXF dictionaries (`sametypesequence=x`) use the EPUB text-layout engine for supported formatting such as headings, bold, italics, lists, and line breaks. Unrecognized tags keep their text without special formatting. Images and CSS styling are ignored. Definitions that are too large or cannot be parsed or laid out within the available memory fall back to plain text.
 

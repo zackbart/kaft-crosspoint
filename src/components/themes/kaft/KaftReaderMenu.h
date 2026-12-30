@@ -20,7 +20,7 @@ void kaftReaderVeil(const GfxRenderer& r, int bottom);
 // Paper band for the header and sheets (surface/default).
 void kaftReaderPaper(const GfxRenderer& r, const Rect& rc);
 
-// Square tile: 24 px icon, label (Medium 14), optional second line (secondary).
+// Square tile: 24 px icon, label (UI_TILE_FONT_ID), optional second line (secondary).
 // `enabled` false draws the icon and label in the tertiary gray (a tile that does nothing now).
 void kaftReaderTile(const GfxRenderer& r, const Rect& rc, const MaskArt* icon, const char* label, const char* sub,
                     bool enabled = true);
@@ -63,7 +63,7 @@ void kaftReaderRow(const GfxRenderer& r, const Rect& rc, const char* label, cons
 // Row with a description: label (and value or toggle) on the first line, the
 // description (Regular 15) wrapped to up to three lines under it.
 // `leading`: the text column starts at x = 52 (child and radio rows).
-int kaftReaderDetailRowHeight(const GfxRenderer& r, const char* detail, int rowWidth, bool toggle, bool leading = false);
+int kaftReaderDetailRowHeight(const GfxRenderer& r, const char* detail, int rowWidth, bool leading = false);
 void kaftReaderDetailRow(const GfxRenderer& r, const Rect& rc, const char* label, const char* value,
                          const char* detail, bool toggle, bool on, bool divider, bool child = false);
 

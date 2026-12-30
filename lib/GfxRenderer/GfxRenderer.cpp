@@ -18,6 +18,7 @@
 #include <Utf8.h>
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #if CROSSPOINT_GRAY_UI
@@ -27,6 +28,7 @@
 #include "../Memory/Memory.h"
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
+#include "MirrorEdges.h"
 #include "ScaledGlyph.h"
 
 #if CROSSPOINT_ACCELERATED_IMAGES
@@ -775,6 +777,10 @@ void GfxRenderer::recordGlyphInk(const uint8_t* bitmap, const int width, const i
       if (px < 0 || px >= panelWidth || py < 0 || py >= panelHeight) continue;
       uint8_t& ink = grayInk_[py * panelWidth + px];
       const int under = ink != GRAY_FOLLOWS_FB ? ink : 15 - target;
+#if CROSSPOINT_GRAY_UI_4TONE
+      // On a light plate the faintest edge would round to dark gray and make black text heavy.
+      if (state && coverage == 1 && under >= 3 && under < 8) continue;
+#endif
       ink = static_cast<uint8_t>(under + ((target - under) * coverage) / 3);
     }
   }
@@ -864,9 +870,31 @@ static constexpr uint8_t kGrayUiLevels[16][3] = {
 };
 #endif
 
+#if CROSSPOINT_GRAY_UI_4TONE
+namespace {
+// An inverted four-tone panel takes no grays, so a gray frame is composed in
+// the panel's own polarity and shown with the inversion held.
+struct PanelPolarityScope {
+  HalDisplay& display;
+  const bool inverted;
+  explicit PanelPolarityScope(HalDisplay& display) : display(display), inverted(display.isInverted()) {
+    if (inverted) display.holdInversion(true);
+  }
+  ~PanelPolarityScope() {
+    if (inverted) display.holdInversion(false);
+  }
+  PanelPolarityScope(const PanelPolarityScope&) = delete;
+  PanelPolarityScope& operator=(const PanelPolarityScope&) = delete;
+};
+}  // namespace
+#endif
+
 bool GfxRenderer::grayFrameSupported() const {
-  return display.supportsGray16Image() ||
-         display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).supported();
+  if (display.supportsGray16Image()) return true;
+#if CROSSPOINT_GRAY_UI_4TONE
+  const PanelPolarityScope polarity(display);
+#endif
+  return display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).supported();
 }
 
 bool GfxRenderer::beginGrayFrame() const {
@@ -895,12 +923,20 @@ bool GfxRenderer::beginGrayFrame() const {
 
 namespace {
 // Four-tone panel: pictures are dithered between its tones (inks 0, 5, 10, 15)
-// with a 4x4 ordered pattern, so covers keep their shading.
-int ditherFourTone(const int lum, const int x, const int y) {
-  static constexpr uint8_t kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-  const int scaled = (255 - lum) * 3;  // 0 .. 765, one tone step per 255
-  const int step = (scaled % 255) * 16 / 255 > kBayer[y & 3][x & 3] ? 1 : 0;
-  return std::min(scaled / 255 + step, 3) * 5;
+// with a 4x4 ordered pattern, so covers keep their shading. Night mode complements
+// every ink on its way to the panel, so there the picture is stored complemented.
+int ditherPicture(const int lum, const int x, const int y, const bool complement) {
+#if CROSSPOINT_GRAY_UI_ONE_GRAY
+  // Black, the gray and white. The gray is about halfway (estimated from its drive, not
+  // measured), and it is stored as light gray in night mode too: dark gray would be drawn black.
+  static constexpr uint8_t kLevels[3] = {0, 128, 255};
+  const int level = ditherLevel(kLevels, 2, lum, x, y);
+  if (level == 1) return 5;
+  const int ink = level == 0 ? 15 : 0;
+#else
+  const int ink = (3 - ditherPanelLevel(lum, x, y)) * 5;
+#endif
+  return complement ? 15 - ink : ink;
 }
 }  // namespace
 
@@ -936,8 +972,9 @@ void GfxRenderer::recordBitmapGray(const Bitmap& bitmap, const int x, const int 
       screenX += x;
       if (screenX < 0) continue;
       if (screenX >= getScreenWidth()) break;
-      const int ink = fullGray ? 15 - lum[col] / 17 : ditherFourTone(lum[col], screenX, screenY);
-      grayBlend(screenX, screenY, preInvert ? 15 - ink : ink, 256);
+      const int full = lum[col] / 17;
+      const int ink = fullGray ? (preInvert ? full : 15 - full) : ditherPicture(lum[col], screenX, screenY, preInvert);
+      grayBlend(screenX, screenY, ink, 256);
     }
   }
 }
@@ -945,7 +982,8 @@ void GfxRenderer::recordBitmapGray(const Bitmap& bitmap, const int x, const int 
 #if CROSSPOINT_GRAY_UI_4TONE
 // True when the frame about to be shown differs from the last four-tone frame
 // on the panel in few enough rows for the overlay path. Updates the checksums.
-bool GfxRenderer::smallGray4Change() const {
+// Only used when the driver has no memory for Held passes.
+bool GfxRenderer::smallGray4Change(const bool inverted) const {
   // Tune here: a change in more rows than this takes a Direct (flashing) frame.
   static constexpr int kDirectChangedRowsPercent = 25;
   if (!grayRowHash_) {
@@ -956,8 +994,8 @@ bool GfxRenderer::smallGray4Change() const {
   }
   int changed = 0;
   for (int py = 0; py < panelHeight; ++py) {
-    // FNV-1a over the row's levels, then its framebuffer bytes.
-    uint32_t h = 2166136261u;
+    // FNV-1a over the row's levels, then its framebuffer bytes. The other polarity changes every row.
+    uint32_t h = 2166136261u ^ (inverted ? 1u : 0u);
     const uint8_t* ink = grayInk_ + static_cast<size_t>(py) * panelWidth;
     for (int px = 0; px < panelWidth; ++px) h = (h ^ ink[px]) * 16777619u;
     const uint8_t* fb = frameBuffer + static_cast<size_t>(py) * panelWidthBytes;
@@ -980,6 +1018,13 @@ bool GfxRenderer::scrollSettleDue(const unsigned long now) const {
 #endif
 
 bool GfxRenderer::displayGray4Frame(const HalDisplay::RefreshMode refreshMode) const {
+#if CROSSPOINT_GRAY_UI_4TONE
+  // Night mode: the tones are complemented here, not by the display.
+  const PanelPolarityScope polarity(display);
+  const uint8_t flip = polarity.inverted ? 0xFF : 0x00;
+#else
+  static constexpr uint8_t flip = 0x00;
+#endif
   // grayImage_ (panel pixels / 2 bytes) holds the saved framebuffer and both
   // gray planes: 3 x 1/8 byte per pixel.
   const bool grays = display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).supported();
@@ -988,26 +1033,18 @@ bool GfxRenderer::displayGray4Frame(const HalDisplay::RefreshMode refreshMode) c
   // overlay path lightens grays over a differential B/W base: no flash, but a
   // large change leaves a ghost of the old screen in gray areas. So Direct is
   // for a new screen, the overlay path for a small change on the same one.
-  bool direct = grays && display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported();
+  // Where the controller has it, a Held pass replaces the overlay path: it
+  // drives only pixels that change, so grays elsewhere do not blink.
+  // Without Direct (Sticky, Picco, E-Ink 4), a full black and white refresh and a Held pass
+  // on top of it take the place of a Direct frame.
+  bool direct = grays && !CROSSPOINT_GRAY_UI_OVERLAY &&
+                display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported();
 #if CROSSPOINT_GRAY_UI_4TONE
-  // A scroll mark belongs to this frame only, whichever way it is shown.
-  const bool scroll = scrollFrame_.exchange(false);
-  if (direct) {
-    const bool hadFrame = grayRowHashValid_;
-    // Every frame shown records its rows, a clean (non-fast) one included.
-    const bool small = smallGray4Change();
-    if (settleFrame_.exchange(false)) {
-      // Clean up after scrolling: one Direct frame.
-    } else if (refreshMode == HalDisplay::FAST_REFRESH && (small || (scroll && hadFrame))) {
-      direct = false;
-    }
-    if (direct) {
-      scrollGhost_ = false;
-    } else if (scroll) {
-      scrollGhost_ = true;
-      lastScrollFrameMs_ = millis();
-    }
-  }
+  bool held = grays && display.grayscaleCapabilities(HalDisplay::GrayscaleMode::Held).supported();
+  // Every frame shown records its rows, a clean (non-fast) one included.
+  bool small = direct && !held && smallGray4Change(polarity.inverted);
+#else
+  static constexpr bool held = false;
 #endif
   uint8_t* const saved = grayImage_;
   uint8_t* const lsb = saved + frameBufferSize;
@@ -1023,41 +1060,100 @@ bool GfxRenderer::displayGray4Frame(const HalDisplay::RefreshMode refreshMode) c
       uint64_t ink;
       memcpy(&ink, inkRow + px, 8);
       if (ink == kAllFollow) {  // plain black and white
-        if (direct) {
-          // Absolute planes carry every pixel, black and white included.
-          lsb[rowByte + (px >> 3)] = frameBuffer[rowByte + (px >> 3)];
-          msb[rowByte + (px >> 3)] = frameBuffer[rowByte + (px >> 3)];
-        }
+        // Absolute planes carry every pixel, black and white included.
+        const uint8_t bits = frameBuffer[rowByte + (px >> 3)] ^ flip;
+        frameBuffer[rowByte + (px >> 3)] = bits;
+        lsb[rowByte + (px >> 3)] = bits;
+        msb[rowByte + (px >> 3)] = bits;
         continue;
       }
-      uint8_t base = 0, dark = 0, gray = 0;
+      uint8_t base = 0, plane0 = 0, plane1 = 0;
       for (int k = 0; k < 8; ++k) {
         // Nearest of white, light gray, dark gray, black (inks 0, 5, 10, 15).
         // Kaft's lightest grays (1, 2: plates, keyboard panel, cover progress
         // track) round to white. To keep them visible, lower kLightFrom to 1.
         static constexpr int kLightFrom = 3;
         const int ink = grayUnder(px + k, py);
-        const int tone = ink < kLightFrom ? 0 : ink < 8 ? 1 : ink < 13 ? 2 : 3;
+        const int drawn = ink < kLightFrom ? 0 : ink < 8 ? 1 : ink < 13 && !CROSSPOINT_GRAY_UI_ONE_GRAY ? 2 : 3;
+        const int tone = flip ? 3 - drawn : drawn;
         const uint8_t bit = 0x80 >> k;
-        // Without a gray pass (night mode), light goes to white, dark to black.
+        // Without a gray pass, light goes to white, dark to black.
         if (tone == 0 || (!grays && tone == 1)) base |= bit;  // a set bit is white
-        if (direct) {
-          // Absolute planes (LSB, MSB): black 00, dark 10, light 01, white 11.
-          if (tone == 0 || tone == 2) dark |= bit;
-          if (tone == 0 || tone == 1) gray |= bit;
-        } else {
-          if (tone == 2) dark |= bit;
-          if (tone == 1 || tone == 2) gray |= bit;
-        }
+        // Absolute planes (LSB, MSB): black 00, dark 10, light 01, white 11.
+        if (tone == 0 || tone == 2) plane0 |= bit;
+        if (tone == 0 || tone == 1) plane1 |= bit;
       }
       frameBuffer[rowByte + (px >> 3)] = base;
-      lsb[rowByte + (px >> 3)] = dark;
-      msb[rowByte + (px >> 3)] = gray;
+      lsb[rowByte + (px >> 3)] = plane0;
+      msb[rowByte + (px >> 3)] = plane1;
     }
   }
-  if (direct) {
+#if CROSSPOINT_GRAY_UI_4TONE
+  // A scroll mark belongs to this frame only, whichever way it is shown.
+  const bool scroll = scrollFrame_.exchange(false);
+  if (direct || held) {
+    const bool canDirect = direct;
+    // A full black and white refresh, with the grays as white. A Held pass then
+    // adds them. Returns the share of the screen that pass changes, or -1.
+    const auto cleanBase = [&] {
+      for (size_t i = 0; i < frameBufferSize; ++i) frameBuffer[i] = lsb[i] | msb[i];
+      display.displayBuffer(HalDisplay::HALF_REFRESH);
+      for (size_t i = 0; i < frameBufferSize; ++i) frameBuffer[i] = lsb[i] & msb[i];
+      return display.grayChangePercent(lsb, msb);
+    };
+    bool cleaned = false;
+    if (held) {
+      // Tune here. A change of more of the screen than this, in percent, takes
+      // a clean frame (Direct, if there is one). Held frames each leave a trace, so
+      // once they add up to kCleanAfterPercent the next change of some size is one too:
+      // never a key press or a switch, which are far below kCleanWithPercent.
+      static constexpr int kHeldChangedPercent = 60;
+      static constexpr int kCleanAfterPercent = 200;
+      static constexpr int kCleanWithPercent = 10;
+      int changed = display.grayChangePercent(lsb, msb);
+      if (cleanFirstFrame_ && changed < 0) {
+        // The sleep screen is still on the glass, and a Direct frame leaves it
+        // readable in the grays.
+        changed = cleanBase();
+        cleaned = changed >= 0;
+        if (!canDirect && !cleaned) held = false;  // no second flash below
+      }
+      cleanFirstFrame_ = false;
+      small = changed >= 0 && changed <= kHeldChangedPercent;
+      if (small) {
+        heldChangeSum_ += changed;
+        // Without Direct, a clean frame is two refreshes: not in the middle of a scroll.
+        if (heldChangeSum_ > kCleanAfterPercent && changed >= kCleanWithPercent && (canDirect || !scroll))
+          small = false;
+      }
+    }
+    if (cleaned) {
+      settleFrame_ = false;
+      direct = false;
+      heldChangeSum_ = 0;
+    } else if (settleFrame_.exchange(false) && canDirect) {
+      // Clean up after scrolling: one Direct frame.
+    } else if (refreshMode == HalDisplay::FAST_REFRESH && small && !scroll) {
+      direct = false;
+    } else if (held && !canDirect && !(scroll && small)) {
+      held = cleanBase() >= 0;  // else the tones on the glass are unknown: overlay
+      heldChangeSum_ = 0;
+    }
+    if (!canDirect) {
+      // No settle frame here: what Held scroll steps leave counts toward the next clean frame.
+    } else if (direct) {
+      scrollGhost_ = false;
+      heldChangeSum_ = 0;
+    } else if (scroll) {
+      scrollGhost_ = true;
+      lastScrollFrameMs_ = millis();
+    }
+  }
+#endif
+  if (direct || held) {
     // The planes are in the absolute encoding, which the overlay pass would misread.
-    if (display.displayGrayscaleBase(HalDisplay::GrayscaleMode::Direct, refreshMode)) {
+    const auto mode = direct ? HalDisplay::GrayscaleMode::Direct : HalDisplay::GrayscaleMode::Held;
+    if (display.displayGrayscaleBase(mode, refreshMode)) {
       display.copyGrayscaleLsbBuffers(lsb);
       display.copyGrayscaleMsbBuffers(msb);
       display.displayGrayBuffer(fadingFix);
@@ -1068,10 +1164,21 @@ bool GfxRenderer::displayGray4Frame(const HalDisplay::RefreshMode refreshMode) c
   } else if (grays) {
     // Overlay encoding: the base shows every gray as black, then the pass
     // lightens dark gray (LSB and MSB) and light gray (MSB only).
+    for (size_t i = 0; i < frameBufferSize; ++i) {
+      const uint8_t plane0 = lsb[i];
+      lsb[i] = static_cast<uint8_t>(plane0 & ~msb[i]);
+      msb[i] ^= plane0;
+    }
     display.displayGrayscaleBase(refreshMode);
     display.copyGrayscaleLsbBuffers(lsb);
     display.copyGrayscaleMsbBuffers(msb);
+#if CROSSPOINT_GRAY_UI_OVERLAY
+    display.setOverlayFullTone(true);  // both grays, not only the light one
+#endif
     display.displayGrayBuffer(fadingFix);
+#if CROSSPOINT_GRAY_UI_OVERLAY
+    display.setOverlayFullTone(false);
+#endif
     display.cleanupGrayscaleBuffers(frameBuffer);
   } else {
     forgetGray4Frame();
@@ -1148,10 +1255,27 @@ void GfxRenderer::composeGrayImageRows(const int y0, const int y1) const {
 bool GfxRenderer::displayGrayFrame(const HalDisplay::RefreshMode refreshMode, const bool asyncOk) const {
   if (!display.supportsGray16Image()) return displayGray4Frame(refreshMode);
   composeGrayImageRows(0, panelHeight);
+  if (pageCovered_) holdInkNextFrame();
   // FAST drives the pixels that changed; the cleanup modes drive every pixel.
   const bool fast = refreshMode == HalDisplay::FAST_REFRESH;
-  if (asyncOk && display.supportsAsyncRefresh()) return display.displayGray16ImageAsync(grayImage_, fast);
-  if (display.displayGray16Image(grayImage_, fast)) return true;
+#if !defined(SIMULATOR)  // the simulator's HalDisplay has no such call
+  // Only what answers a key: on a menu or a screen, old text showed until the second frame.
+  if (fast && asyncOk) display.quickNextFrame();
+#endif
+  const bool async = asyncOk && display.supportsAsyncRefresh();
+  const auto show = [&]() {
+    if (async) return display.displayGray16ImageAsync(grayImage_, fast);
+    return display.displayGray16Image(grayImage_, fast);
+  };
+  if (show()) {
+#if !defined(SIMULATOR)
+    quickFrameMs_ = millis();
+    // An async frame can still fail, and then needs settleSoftEdges() too.
+    softEdgesLeft_ = async || display.slowPixelsLeft();
+#endif
+    return true;
+  }
+  if (async) return false;
   // A draw the panel could not finish leaves pixels half driven. The B/W
   // fallback would show this frame's grays as solid black, so first draw the
   // gray image again, every pixel.
@@ -1160,15 +1284,46 @@ bool GfxRenderer::displayGrayFrame(const HalDisplay::RefreshMode refreshMode, co
 }
 
 bool GfxRenderer::displayGray16Bitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight,
-                                      const float cropX, const float cropY) const {
+                                      const float cropX, const float cropY, const bool mirrorEdges) const {
+  return display.supportsGray16Image() &&
+         drawGray16Bitmap(bitmap, x, y, maxWidth, maxHeight, cropX, cropY, mirrorEdges) && showGray16Image(false);
+}
+
+uint8_t* GfxRenderer::gray16Image() const {
+  softEdgesLeft_ = false;  // the caller draws over the image settleSoftEdges() would show
+  if (!grayImage_) {
+    grayImage_ = static_cast<uint8_t*>(
+        heap_caps_malloc(static_cast<size_t>(panelWidth / 2) * panelHeight, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  }
+  return grayImage_;
+}
+
+void GfxRenderer::panelPoint(const int x, const int y, int& px, int& py) const {
+  rotateCoordinates(orientation, x, y, &px, &py, panelWidth, panelHeight);
+}
+
+bool GfxRenderer::showGray16Image(const bool fast) const {
+  if (!grayImage_) return false;
+  // With the panel's own table for this one frame, then back to the UI's.
+  if (grayLevelsApplied_) display.setGray16Levels(nullptr);
+  const bool shown = display.displayGray16Image(grayImage_, fast);
+  if (grayLevelsApplied_) display.setGray16Levels(kGrayUiLevels);
+  return shown;
+}
+
+bool GfxRenderer::drawGray16Bitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, const float cropX,
+                                   const float cropY, const bool mirrorEdges) const {
   if (uiScaleActive_) {
     const PhysicalScope off(*this);
     spRect(x, y, maxWidth, maxHeight);
     if (std::abs(maxWidth - bitmap.getWidth()) <= 1) maxWidth = bitmap.getWidth();
     if (std::abs(maxHeight - bitmap.getHeight()) <= 1) maxHeight = bitmap.getHeight();
-    return displayGray16Bitmap(bitmap, x, y, maxWidth, maxHeight, cropX, cropY);
+    return drawGray16Bitmap(bitmap, x, y, maxWidth, maxHeight, cropX, cropY, mirrorEdges);
   }
-  if (!display.supportsGray16Image() || display.isInverted()) return false;
+  if (display.isInverted()) return false;
+#if !CROSSPOINT_GRAY_UI_4TONE
+  if (!display.supportsGray16Image()) return false;
+#endif
 
   // Where the luminance comes from.
   Bitmap copy(bitmap.source(), false, false, bitmap.dataEnd());
@@ -1181,11 +1336,8 @@ bool GfxRenderer::displayGray16Bitmap(const Bitmap& bitmap, int x, int y, int ma
     gray = &copy;
   }
 
-  const size_t imageBytes = static_cast<size_t>(panelWidth / 2) * panelHeight;
-  if (!grayImage_)
-    grayImage_ = static_cast<uint8_t*>(heap_caps_malloc(imageBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!grayImage_) return false;
-  memset(grayImage_, 0, imageBytes);  // white
+  if (!gray16Image()) return false;
+  memset(grayImage_, 0, static_cast<size_t>(panelWidth / 2) * panelHeight);  // white
 
   // The placement drawBitmap() uses: crop, fit by scaling down only, offset.
   const int width = gray->getWidth();
@@ -1242,11 +1394,23 @@ bool GfxRenderer::displayGray16Bitmap(const Bitmap& bitmap, int x, int y, int ma
     }
   }
 
-  // With the panel's own table for this one frame, then back to the UI's.
-  if (grayLevelsApplied_) display.setGray16Levels(nullptr);
-  const bool shown = display.displayGray16Image(grayImage_, false);
-  if (grayLevelsApplied_) display.setGray16Levels(kGrayUiLevels);
-  return shown;
+  if (mirrorEdges) {
+    const int sourceWidth = width - cropPixX * 2;
+    const int sourceHeight = height - cropPixY * 2;
+    const int shownWidth = isScaled ? static_cast<int>(std::floor((sourceWidth - 1) * scale)) + 1 : sourceWidth;
+    const int shownHeight = isScaled ? static_cast<int>(std::floor((sourceHeight - 1) * scale)) + 1 : sourceHeight;
+    forEachMirroredPixel(x, y, shownWidth, shownHeight, screenWidth, screenHeight,
+                         [&](const int toX, const int toY, const int fromX, const int fromY) {
+                           int px, py;
+                           rotateCoordinates(orientation, fromX, fromY, &px, &py, panelWidth, panelHeight);
+                           const uint8_t ink = (grayImage_[py * stride + (px >> 1)] >> ((px & 1) ? 0 : 4)) & 0x0F;
+                           rotateCoordinates(orientation, toX, toY, &px, &py, panelWidth, panelHeight);
+                           uint8_t& byte = grayImage_[py * stride + (px >> 1)];
+                           const int shift = (px & 1) ? 0 : 4;
+                           byte = static_cast<uint8_t>((byte & ~(0x0F << shift)) | (ink << shift));
+                         });
+  }
+  return true;
 }
 #endif
 
@@ -2175,10 +2339,12 @@ void GfxRenderer::fillRoundedRect(const int x, const int y, const int width, con
 
 void GfxRenderer::fillRoundedOverlayGray(const int x, const int y, const int width, const int height,
                                          const int cornerRadius, const bool roundLeft, const bool roundRight,
-                                         const bool dark) const {
+                                         const OverlayGray tone) const {
   if (renderMode == BW) return;
   // In a gray plane a set (white) bit marks the pixel: dark is LSB and MSB,
-  // light is MSB only.
+  // light is MSB only, flat is LSB only.
+  const bool inLsb = tone != OverlayGray::Light;
+  const bool inMsb = tone != OverlayGray::Flat;
   const auto mark = [&] {
     fillRoundedRect(x, y, width, height, cornerRadius, roundLeft, roundRight, roundLeft, roundRight, Color::White);
   };
@@ -2187,15 +2353,15 @@ void GfxRenderer::fillRoundedOverlayGray(const int x, const int y, const int wid
     uint8_t* const lsb = _stripBuf;
     uint8_t* const msb = _grayPairMsb;
     _grayPairMsb = nullptr;
-    if (dark) mark();
+    if (inLsb) mark();
     _stripBuf = msb;
-    mark();
+    if (inMsb) mark();
     _stripBuf = lsb;
     _grayPairMsb = msb;
     return;
   }
 #endif
-  if (dark || renderMode == GRAYSCALE_MSB) mark();
+  if (renderMode == GRAYSCALE_MSB ? inMsb : inLsb) mark();
 }
 
 void GfxRenderer::fillRoundedRect(int x, int y, int width, int height, const int cornerRadius, bool roundTopLeft,
@@ -2360,6 +2526,18 @@ static bool smoothInk(const InkAt& inkAt, const int srcW, const int srcH, const 
 template <typename InkAt>
 static int smoothCoverage(const InkAt& inkAt, const int srcW, const int srcH, const int dstX, const int dstY,
                           const int dstW, const int dstH) {
+  // Four samples miss source pixels below half size: average the whole area there.
+  if (srcW > 2 * dstW || srcH > 2 * dstH) {
+    const int left = dstX * srcW, right = left + srcW, top = dstY * srcH, bottom = top + srcH;
+    int ink = 0;
+    for (int y = top / dstH; y * dstH < bottom; ++y) {
+      const int rowWeight = std::min(bottom, (y + 1) * dstH) - std::max(top, y * dstH);
+      for (int x = left / dstW; x * dstW < right; ++x) {
+        if (inkAt(x, y)) ink += rowWeight * (std::min(right, (x + 1) * dstW) - std::max(left, x * dstW));
+      }
+    }
+    return static_cast<int>(static_cast<int64_t>(ink) * 256 / (srcW * srcH));
+  }
   const int sx = ((2 * dstX + 1) * srcW * 128) / dstW - 128;
   const int sy = ((2 * dstY + 1) * srcH * 128) / dstH - 128;
   const int x0 = sx >> 8, y0 = sy >> 8, fx = sx & 0xFF, fy = sy & 0xFF;
@@ -2394,6 +2572,10 @@ void GfxRenderer::plotCoverage(const int x, const int y, const bool black, int c
                          y >= clipTop_ && x < clipRight_ && y < clipBottom_;
     if (!visible) return;
     const int under = grayUnder(phyX, phyY);
+#if CROSSPOINT_GRAY_UI_4TONE
+    // A dark gray icon's edge would round to the light plate under it and thin the stroke.
+    if (under >= 3 && under < 8 && target >= 8 && target < 13) coverage = 256;
+#endif
     drawPixel(x, y, black);
     grayInk_[phyY * panelWidth + phyX] = static_cast<uint8_t>(under + ((target - under) * coverage) / 256);
     return;
@@ -2405,7 +2587,14 @@ void GfxRenderer::drawMask(const uint8_t* bits, const int srcWidth, const int sr
                            int y, int width, int height, const bool black, const int level) const {
   if (uiScaleActive_) {
     const PhysicalScope off(*this);
+#if CROSSPOINT_GRAY_UI_4TONE
+    // One size wherever the icon sits: spRect() rounds the two edges apart (35 or 36 px).
+    const int square = width == height ? sp(width) : 0;
+#endif
     spRect(x, y, width, height);
+#if CROSSPOINT_GRAY_UI_4TONE
+    if (square > 0) width = height = square;
+#endif
 #if CROSSPOINT_HIRES_UI_ICONS
     if (const HiResIcon* icon = srcWidth == srcHeight && inkIsZero ? hiResIcon(bits, srcWidth) : nullptr) {
       drawMask(icon->hiRes, icon->hiResSize, icon->hiResSize, inkIsZero, x, y, width, height, black, level);
@@ -2467,7 +2656,16 @@ void GfxRenderer::tintGray(int x, int y, int width, int height, const int level)
       rotateCoordinates(orientation, lx, ly, &px, &py, panelWidth, panelHeight);
       if (px < 0 || px >= panelWidth || py < 0 || py >= panelHeight) continue;
       const int under = grayUnder(px, py);
-      if (under > 0) grayInk_[py * panelWidth + px] = static_cast<uint8_t>((under * level + 7) / 15);
+#if CROSSPOINT_GRAY_UI_4TONE
+      // A glyph edge on a light plate (11) would scale to the plate's own gray and
+      // break the stroke, so it takes a dark tint whole. On paper that edge is 10.
+      if (under >= 11 && level >= 8 && level < 13) {
+        grayInk_[py * panelWidth + px] = static_cast<uint8_t>(level);
+        continue;
+      }
+#endif
+      // At least 1: a tint for gray text must not wipe the light plate under it.
+      if (under > 0) grayInk_[py * panelWidth + px] = static_cast<uint8_t>(std::max(1, (under * level + 7) / 15));
     }
   }
 }
@@ -2500,10 +2698,7 @@ void GfxRenderer::drawGrayImage(const uint8_t* gray, const int srcWidth, const i
       if (px < 0 || px >= panelWidth || py < 0 || py >= panelHeight) continue;
       const uint8_t lum = row[(lx - x) * srcWidth / width];
       uint8_t level = shown[lum];
-      if (!fullGray) {
-        const int ink = ditherFourTone(lum, lx, ly);
-        level = tone[preInvert ? 15 - ink : ink];
-      }
+      if (!fullGray) level = tone[ditherPicture(lum, lx, ly, preInvert)];
       grayInk_[py * panelWidth + px] = level;
       uint8_t& bits = frameBuffer[py * panelWidthBytes + px / 8];
       const uint8_t mask = 0x80u >> (px & 7);
@@ -2543,6 +2738,164 @@ void GfxRenderer::veilGray(int x, int y, int width, int height, const int permil
     for (int px = px0; px < px1; ++px) row[px] = lut[grayUnder(px, py)];
   }
 }
+
+void GfxRenderer::holdInkNextFrame() const {
+#if CROSSPOINT_GRAY_UI && !defined(SIMULATOR)  // the simulator's HalDisplay has no such call
+  display.holdInkNextFrame();
+#endif
+}
+
+bool GfxRenderer::softEdgesDue(const unsigned long now) const {
+  // Tune here: how long after the last quick frame its soft edges are drawn.
+  static constexpr long kSettleMs = 2000;
+  return softEdgesLeft_ && static_cast<long>(now - quickFrameMs_) >= kSettleMs && !refreshBusy();
+}
+
+void GfxRenderer::settleSoftEdges() const {
+#if !defined(SIMULATOR)
+  // Another frame may have reached the panel since, also from outside the renderer.
+  if (!softEdgesLeft_.exchange(false) || !display.slowPixelsLeft()) return;
+  holdInkNextFrame();  // for the edges only: black gets no top-up
+  if (display.displayGray16Image(grayImage_, true)) return;
+  LOG_ERR("GFX", "soft edges failed; drawing every pixel");
+  display.displayGray16Image(grayImage_, false);
+#endif
+}
+
+void GfxRenderer::uncoverPage() const {
+  if (pageCovered_) holdInkNextFrame();
+  bookPageShown_ = true;
+  pageCovered_ = false;
+}
+
+#endif  // CROSSPOINT_GRAY_UI
+
+void GfxRenderer::veilDots(int x, int y, int width, int height) const {
+  if (uiScaleActive_) {
+    const PhysicalScope off(*this);
+    spRect(x, y, width, height);
+    veilDots(x, y, width, height);
+    return;
+  }
+  if (!frameBuffer || _stripActive) return;
+  const int lx0 = std::max({x, clipLeft_, 0});
+  const int ly0 = std::max({y, clipTop_, 0});
+  const int lx1 = std::min({x + width, clipRight_, getScreenWidth()});
+  const int ly1 = std::min({y + height, clipBottom_, getScreenHeight()});
+  if (lx0 >= lx1 || ly0 >= ly1) return;
+  markPageCovered();
+  int ax, ay, bx, by;
+  rotateCoordinates(orientation, lx0, ly0, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &bx, &by, panelWidth, panelHeight);
+  const int px0 = std::max(std::min(ax, bx), 0);
+  const int px1 = std::min(std::max(ax, bx) + 1, static_cast<int>(panelWidth));
+  const int py0 = std::max(std::min(ay, by), 0);
+  const int py1 = std::min(std::max(ay, by) + 1, static_cast<int>(panelHeight));
+  // Night mode dims toward black, the paper there: all but the grid's pixels
+  // turn to paper (Figma overlay/primary: 30% black by day, 75% at night).
+  if (display.isInverted()) {
+    for (int py = py0; py < py1; ++py) {
+      const int kept = (py & 1) * 2;
+      uint8_t* fbRow = frameBuffer + static_cast<size_t>(py) * panelWidthBytes;
+#if CROSSPOINT_GRAY_UI
+      uint8_t* inkRow = grayFrameActive_ ? grayInk_ + static_cast<size_t>(py) * panelWidth : nullptr;
+#endif
+      for (int px = px0; px < px1; ++px) {
+        if ((px & 3) == kept) continue;
+        fbRow[px >> 3] |= static_cast<uint8_t>(0x80u >> (px & 7));  // set bit = paper
+#if CROSSPOINT_GRAY_UI
+        if (inkRow) inkRow[px] = GRAY_FOLLOWS_FB;
+#endif
+      }
+    }
+    return;
+  }
+  // Dots every 4th pixel of a row, each dotted row shifted by 2: an even
+  // diamond grid. The X4 Pro's driver looks for it (X4ProHeldGray::changes).
+  for (int py = py0; py < py1; ++py) {
+    const int shift = (py & 1) * 2;
+    int px = px0 + ((shift - px0) % 4 + 4) % 4;
+    uint8_t* fbRow = frameBuffer + static_cast<size_t>(py) * panelWidthBytes;
+#if CROSSPOINT_GRAY_UI
+    uint8_t* inkRow = grayFrameActive_ ? grayInk_ + static_cast<size_t>(py) * panelWidth : nullptr;
+#endif
+    for (; px < px1; px += 4) {
+      fbRow[px >> 3] &= static_cast<uint8_t>(~(0x80u >> (px & 7)));  // clear bit = black
+#if CROSSPOINT_GRAY_UI
+      if (inkRow) inkRow[px] = GRAY_FOLLOWS_FB;
+#endif
+    }
+  }
+}
+
+#if CROSSPOINT_GRAY_UI
+#if CROSSPOINT_GRAY_UI_4TONE
+bool GfxRenderer::grayRectBounds(int x, int y, int width, int height, int bounds[4], int clipped[4]) const {
+  if (uiScaleActive_) {
+    const PhysicalScope off(*this);
+    spRect(x, y, width, height);
+    return grayRectBounds(x, y, width, height, bounds, clipped);
+  }
+  if (!grayFrameActive_ || _stripActive || width <= 0 || height <= 0) return false;
+  if (x < 0 || y < 0 || x + width > getScreenWidth() || y + height > getScreenHeight()) return false;
+  // Rotation is axis-aligned: two opposite corners give the physical rect.
+  const auto physical = [&](const int x0, const int y0, const int x1, const int y1, int out[4]) {
+    int ax, ay, bx, by;
+    rotateCoordinates(orientation, x0, y0, &ax, &ay, panelWidth, panelHeight);
+    rotateCoordinates(orientation, x1 - 1, y1 - 1, &bx, &by, panelWidth, panelHeight);
+    out[0] = std::min(ax, bx);
+    out[1] = std::min(ay, by);
+    out[2] = std::max(ax, bx) + 1;
+    out[3] = std::max(ay, by) + 1;
+  };
+  physical(x, y, x + width, y + height, bounds);
+  if (bounds[0] < 0 || bounds[1] < 0 || bounds[2] > panelWidth || bounds[3] > panelHeight) return false;
+  const int cx0 = std::max(x, clipLeft_);
+  const int cy0 = std::max(y, clipTop_);
+  const int cx1 = std::min(x + width, clipRight_);
+  const int cy1 = std::min(y + height, clipBottom_);
+  if (cx0 < cx1 && cy0 < cy1) {
+    physical(cx0, cy0, cx1, cy1, clipped);
+  } else {
+    clipped[0] = clipped[1] = clipped[2] = clipped[3] = 0;
+  }
+  return true;
+}
+
+size_t GfxRenderer::grayRectPixels(const int x, const int y, const int width, const int height) const {
+  int b[4], c[4];
+  if (!grayRectBounds(x, y, width, height, b, c)) return 0;
+  return static_cast<size_t>(b[2] - b[0]) * static_cast<size_t>(b[3] - b[1]);
+}
+
+bool GfxRenderer::copyGrayRect(const int x, const int y, const int width, const int height, uint8_t* levels) const {
+  int b[4], c[4];
+  if (!levels || !grayRectBounds(x, y, width, height, b, c)) return false;
+  if (c[0] != b[0] || c[1] != b[1] || c[2] != b[2] || c[3] != b[3]) return false;  // clipped
+  for (int py = b[1]; py < b[3]; ++py) {
+    for (int px = b[0]; px < b[2]; ++px) *levels++ = grayUnder(px, py);
+  }
+  return true;
+}
+
+bool GfxRenderer::pasteGrayRect(const int x, const int y, const int width, const int height,
+                                const uint8_t* levels) const {
+  int b[4], c[4];
+  if (!levels || !grayRectBounds(x, y, width, height, b, c)) return false;
+  const int stride = b[2] - b[0];
+  for (int py = c[1]; py < c[3]; ++py) {
+    const uint8_t* row = levels + static_cast<size_t>(py - b[1]) * stride;
+    for (int px = c[0]; px < c[2]; ++px) {
+      const uint8_t level = row[px - b[0]];
+      grayInk_[py * panelWidth + px] = level;
+      uint8_t& bits = frameBuffer[py * panelWidthBytes + px / 8];
+      const uint8_t mask = 0x80u >> (px & 7);
+      bits = level >= 8 ? bits & ~mask : bits | mask;
+    }
+  }
+  return true;
+}
+#endif
 
 void GfxRenderer::remapGray(int x, int y, int width, int height, const uint8_t lut[16]) const {
   if (uiScaleActive_) {
@@ -2900,6 +3253,17 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, int x, int y, int maxWidt
   return true;
 }
 
+void GfxRenderer::mirrorFrameEdges(const int x, const int y, const int width, const int height) const {
+  if (!frameBuffer) return;
+  forEachMirroredPixel(x, y, width, height, getScreenWidth(), getScreenHeight(),
+                       [this](const int toX, const int toY, const int fromX, const int fromY) {
+                         int px, py;
+                         rotateCoordinates(orientation, fromX, fromY, &px, &py, panelWidth, panelHeight);
+                         const uint32_t index = static_cast<uint32_t>(py) * panelWidthBytes + px / 8;
+                         drawPixel(toX, toY, !(frameBuffer[index] & (0x80u >> (px & 7))));
+                       });
+}
+
 void GfxRenderer::preserveImagePolarity(const int x, const int y, const int width, const int height) const {
   if (renderMode != BW || !display.isInverted() || _stripActive || !frameBuffer || width <= 0 || height <= 0) {
     return;
@@ -3090,6 +3454,7 @@ HalDisplay::RefreshMode GfxRenderer::applyPromotedRefresh(const HalDisplay::Refr
 }
 
 void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
+  if (displayHeld_) return;
   auto elapsed = millis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBuffer", elapsed);
   refreshMode = applyPromotedRefresh(refreshMode);
@@ -3099,10 +3464,14 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
   if (!grayFrameActive_) grayInkCurrent_ = false;
 #endif
   forgetGray4Frame();
+#if CROSSPOINT_GRAY_UI_4TONE
+  if (refreshMode != HalDisplay::FAST_REFRESH) heldChangeSum_ = 0;
+#endif
   display.displayBuffer(refreshMode, fadingFix);
 }
 
 void GfxRenderer::displayWindow(int x, int y, int width, int height) const {
+  if (displayHeld_) return;
   if (promotedRefreshPending_) {
     displayBuffer();
     return;
@@ -3112,6 +3481,7 @@ void GfxRenderer::displayWindow(int x, int y, int width, int height) const {
 }
 
 void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const {
+  if (displayHeld_) return;
   refreshMode = applyPromotedRefresh(refreshMode);
 #if CROSSPOINT_GRAY_UI
   if (grayFrameActive_ && displayGrayFrame(refreshMode, /*asyncOk=*/true)) return;
@@ -3128,6 +3498,14 @@ void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const 
 }
 
 void GfxRenderer::waitRefreshComplete() const { display.waitRefreshComplete(); }
+
+bool GfxRenderer::refreshBusy() const {
+#if !defined(SIMULATOR)  // the simulator's HalDisplay has no such call
+  return display.refreshBusy();
+#else
+  return false;
+#endif
+}
 
 bool GfxRenderer::supportsAsyncRefresh() const { return !fadingFix && display.supportsAsyncRefresh(); }
 
@@ -3828,8 +4206,7 @@ int GfxRenderer::drawScaledCodepoint(const int fontId, const uint32_t cp, const 
         const int fx = (sx >> 8) & 0xFF;
         const int upper = sample(x0, y0) * (256 - fx) + sample(x0 + 1, y0) * fx;
         const int lower = sample(x0, y0 + 1) * (256 - fx) + sample(x0 + 1, y0 + 1) * fx;
-        // Interpolated coverage 0..3 in 16.16, rounded to a 2bpp level.
-        const int level = ((upper * (256 - fy) + lower * fy) + (1 << 15)) >> 16;
+        const int level = scaledGlyph::upscaledLevel(upper * (256 - fy) + lower * fy, scale256);
         if (level == 0) continue;
         run[i >> 2] |= static_cast<uint8_t>(level << (6 - (i & 3) * 2));
         anyInk = true;

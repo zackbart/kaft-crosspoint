@@ -33,9 +33,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     QUICK_RESUME = 6,
     TRANSPARENT_CUSTOM = 7,
     COVER_TRANSPARENT = 8,
+    CLOCK = 9,  // Kaft: hours above minutes, redrawn every minute where the device can wake (SleepClock.h)
     SLEEP_SCREEN_MODE_COUNT
   };
   enum SLEEP_SCREEN_COVER_MODE { FIT = 0, CROP = 1, SLEEP_SCREEN_COVER_MODE_COUNT };
+  // Kaft: how a book cover fills the sleep screen, in the order the choice shows them.
+  enum SLEEP_BOOK_COVER_SIZE {
+    BOOK_COVER_TILED = 0,
+    BOOK_COVER_FILL = 1,
+    BOOK_COVER_FIT = 2,
+    SLEEP_BOOK_COVER_SIZE_COUNT
+  };
   enum SLEEP_SCREEN_COVER_FILTER {
     NO_FILTER = 0,
     BLACK_AND_WHITE = 1,
@@ -48,13 +56,20 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     HIDE_PROGRESS = 2,
     STATUS_BAR_PROGRESS_BAR_COUNT
   };
+  enum STATUS_BAR_PROGRESS_UNIT { PROGRESS_PAGES = 0, PROGRESS_PERCENTAGE = 1, STATUS_BAR_PROGRESS_UNIT_COUNT };
   enum STATUS_BAR_PROGRESS_BAR_THICKNESS {
     PROGRESS_BAR_THIN = 0,
     PROGRESS_BAR_NORMAL = 1,
     PROGRESS_BAR_THICK = 2,
     STATUS_BAR_PROGRESS_BAR_THICKNESS_COUNT
   };
-  enum STATUS_BAR_TITLE { BOOK_TITLE = 0, CHAPTER_TITLE = 1, HIDE_TITLE = 2, STATUS_BAR_TITLE_COUNT };
+  enum STATUS_BAR_TITLE {
+    BOOK_TITLE = 0,
+    CHAPTER_TITLE = 1,
+    HIDE_TITLE = 2,
+    BOOK_AND_CHAPTER_TITLE = 3,
+    STATUS_BAR_TITLE_COUNT
+  };
   enum XTC_STATUS_BAR_MODE {
     XTC_STATUS_BAR_HIDE = 0,
     XTC_STATUS_BAR_BOTTOM = 1,
@@ -126,7 +141,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static constexpr uint8_t STORED_BUILTIN_FONT = 1;
   static constexpr uint8_t LEGACY_OPENDYSLEXIC = 2;
   static constexpr uint8_t BUILTIN_FONT_COUNT = FONT_FAMILY_COUNT;
-  // Reader font size is a point size, not an enum slot — see fontPointSize.
+  // Reader font size is a point size, not an enum slot — see fontSizeEighths.
   // Legacy 1.4-and-earlier files stored a 0..3 SMALL/MEDIUM/LARGE/EXTRA_LARGE
   // slot; fromJson() folds that range up (see LEGACY_FONT_SIZE_MAX).
   static constexpr uint8_t LEGACY_FONT_SIZE_MAX = 3;
@@ -206,25 +221,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Hide battery percentage
   enum HIDE_BATTERY_PERCENTAGE { HIDE_NEVER = 0, HIDE_READER = 1, HIDE_ALWAYS = 2, HIDE_BATTERY_PERCENTAGE_COUNT };
 
-  // Page turn button long press behavior
-  enum LONG_PRESS_BUTTON_BEHAVIOR {
-    OFF = 0,
-    CHAPTER_SKIP = 1,
-    ORIENTATION_CHANGE = 2,
-    LONG_PRESS_BUTTON_BEHAVIOR_COUNT
-  };
-
-  // Image rendering in EPUB reader. IMAGES_DISPLAY_BW lays images out like
-  // IMAGES_DISPLAY but draws them as a B/W dither, so image pages skip the
-  // extra grayscale refresh.
-  enum IMAGE_RENDERING {
-    IMAGES_DISPLAY = 0,
-    IMAGES_PLACEHOLDER = 1,
-    IMAGES_SUPPRESS = 2,
-    IMAGES_DISPLAY_BW = 3,
-    IMAGE_RENDERING_COUNT
-  };
-
   enum TILT_PAGE_TURN { TILT_OFF = 0, TILT_NORMAL = 1, TILT_NVERTED = 2, TILT_PAGE_TURN_COUNT };
   enum VIBRATION { VIBRATION_TOUCH = 0, VIBRATION_TOUCH_PAGE = 1, VIBRATION_OFF = 2 };
   uint8_t vibration = VIBRATION_OFF;
@@ -254,35 +250,35 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     TAP_TARGETS_COUNT
   };
 
-  enum QUICK_RESUME_SLEEP_SCREEN {
-    QUICK_RESUME_NEVER = 0,
-    QUICK_RESUME_AFTER_TIMEOUT = 1,
-    QUICK_RESUME_SLEEP_SCREEN_COUNT
-  };
-
   // Sleep screen settings
   uint8_t sleepScreen = DARK;
   // Night mode: inverted output polarity, applied to every activity per
   // render by ActivityManager. The sleep screen opts out itself.
   uint8_t screenInverted = 0;
-  // Sleep screen cover mode settings
+  // Sleep screen cover mode settings. In Kaft only for your own picture; book covers use sleepBookCoverSize.
   uint8_t sleepScreenCoverMode = FIT;
+  uint8_t sleepBookCoverSize = BOOK_COVER_FILL;
   // Sleep screen cover filter
   uint8_t sleepScreenCoverFilter = NO_FILTER;
+  // Kaft sleep clock: white digits on black.
+  uint8_t sleepClockDark = 0;
+  // Kaft sleep clock: the book's cover inside the digits (16-level panels only).
+  uint8_t sleepClockCover = 1;
   // Status bar settings
-  // Page numbers in the status bar: 0 hidden, 1 chapter, PAGE_NUMBERS_BOOK book.
+  // Book progress in the status bar: 0 hidden, 1 of the chapter, PAGE_NUMBERS_BOOK of the book.
   static constexpr uint8_t PAGE_NUMBERS_BOOK = 2;
-  uint8_t statusBarChapterPageCount = 1;
-  uint8_t statusBarBookProgressPercentage = 1;
-  uint8_t statusBarProgressBar = HIDE_PROGRESS;
-  uint8_t statusBarProgressBarThickness = PROGRESS_BAR_NORMAL;
+  uint8_t statusBarChapterPageCount = PAGE_NUMBERS_BOOK;
+  // Shown as page numbers or as a percentage, never both.
+  uint8_t statusBarProgressUnit = PROGRESS_PAGES;
+  uint8_t statusBarProgressBar = BOOK_PROGRESS;
+  uint8_t statusBarProgressBarThickness = PROGRESS_BAR_THIN;
   // Chapter boundary ticks on the book progress bar (1 = on). Kept while the bar is chapter or hidden.
   uint8_t statusBarChapterMarks = 1;
-  uint8_t statusBarTitle = CHAPTER_TITLE;
+  uint8_t statusBarTitle = BOOK_TITLE;
   uint8_t statusBarBattery = 1;
   uint8_t xtcStatusBarMode = XTC_STATUS_BAR_HIDE;
   // Clock display in status bar (any board whose RTC probe succeeds)
-  uint8_t statusBarClock = STATUS_BAR_CLOCK_HIDE;
+  uint8_t statusBarClock = STATUS_BAR_CLOCK_LEFT;
   // LEGACY, kept for migration only: quarter-hour UTC offset biased by 48
   // (48 = UTC+0). Superseded by clockTimezone; read once by
   // timezones::activeIndex() when clockTimezone is unset.
@@ -301,7 +297,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t clockHasBeenSynced = 0;
   // Text rendering settings
   uint8_t extraParagraphSpacing = 1;
-  uint8_t paragraphIndentSpaces = 2;
+  // Paragraph indentation is on (PARAGRAPH_INDENT spaces) or off (0).
+  static constexpr uint8_t PARAGRAPH_INDENT = 5;
+  uint8_t paragraphIndentSpaces = PARAGRAPH_INDENT;
   static constexpr uint8_t WORD_SPACING_MIN = 50;
   static constexpr uint8_t WORD_SPACING_MAX = 200;
   static constexpr uint8_t WORD_SPACING_STEP = 25;
@@ -309,7 +307,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static constexpr uint8_t CHARACTER_SPACING_OFFSET = 2;  // stored 0..4 maps to -2..+2 px
   uint8_t characterSpacing = CHARACTER_SPACING_OFFSET;
   int8_t getCharacterSpacing() const { return static_cast<int8_t>(characterSpacing - CHARACTER_SPACING_OFFSET); }
-  uint8_t textAntiAliasing = 1;
   // Short power button click behaviour
   uint8_t shortPwrBtn = IGNORE;
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
@@ -338,12 +335,15 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t frontButtonRight = FRONT_HW_RIGHT;
   // Reader font settings
   uint8_t fontFamily = NOTOSANS;
-  // Point size of the reader font. Only sizes the active family actually ships
-  // are selectable; SdCardFontSystem::ensureLoaded() snaps this to the nearest
+  // Size of the reader font in eighths of a 150 DPI point: half a real point on
+  // the X4 Pro is 0.73 of one. Only sizes the active family actually ships are
+  // selectable; SdCardFontSystem::ensureLoaded() snaps this to the nearest
   // available size (and persists the snap) whenever the family changes.
-  uint8_t fontPointSize = DEFAULT_FONT_POINT_SIZE;
+  uint16_t fontSizeEighths = DEFAULT_FONT_POINT_SIZE * 8;
+  // The same in whole points, for fonts that only come in those.
+  uint8_t fontPointSize() const { return static_cast<uint8_t>((fontSizeEighths + 4) / 8); }
   uint8_t lineSpacing = LINE_SPACING_120;
-  uint8_t paragraphAlignment = JUSTIFIED;
+  uint8_t paragraphAlignment = BOOK_STYLE;
   // Auto-sleep timeout setting (default 10 minutes). Legacy sleepTimeout enum values are migration-only.
   uint8_t sleepTimeoutMinutes = 10;
   // E-ink refresh frequency (default 15 pages)
@@ -359,14 +359,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // OPDS server list. Persisted via a category-less SettingInfo::String in
   // SettingsList.h, so it stays out of the on-device Settings screen.
   char opdsDownloadFolder[64] = "";
+  // Kaft's "Your own picture": a picture on the card, or SLEEP_PICTURE_FOLDER for a random one
+  // from /sleep and /.sleep.
+  // Empty or gone: /sleep.bmp, else a random one from the folder.
+  static constexpr const char* SLEEP_PICTURE_FOLDER = "/sleep";
+  char sleepPicture[256] = "";
   // On-disk filename format for OPDS downloads (0=Author-Title default, 1=Title-Author,
   // 2=Title, 3=server file name). See OpdsFilenameFormat. Persisted via a category-less SettingInfo::Enum,
   // edited from the OPDS server list; hidden from the on-device Settings screen.
   uint8_t opdsFilenameFormat = 0;
   // Hide battery percentage
   uint8_t hideBatteryPercentage = HIDE_NEVER;
-  // Long-press page turn button behavior
-  uint8_t longPressButtonBehavior = OFF;
   // Long-press Confirm function in EPUB reader (cycles through LONG_PRESS_MENU_FUNCTION values).
   // Defaults to Disabled so shortcut-based bookmark toggling remains opt-in.
   uint8_t longPressMenuFunction = LP_MENU_DISABLED;
@@ -380,8 +383,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   }
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
   uint8_t embeddedStyle = 1;
-  // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.
-  uint8_t publisherFonts = 1;
+  // All text in the book's own @font-face fonts (1) or in the reader's font (0); PSRAM boards only.
+  uint8_t publisherFonts = 0;
   // Focus Reading - emphasizes the first part of words with bold
   uint8_t focusReadingEnabled = 0;
   // SD card font family name (empty = use built-in fontFamily). Sized for any
@@ -423,6 +426,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Show the title and author read from inside each book rather than its
   // filename. Users can disable this to make index rebuilds skip EPUB parsing.
   uint8_t libraryUseMetadata = 1;
+  // The Library lists the books in this folder and below.
+  char booksFolder[256] = "/";
   // Kaft Library: Unread and Finished as a list or a grid of covers (LIBRARY_VIEW_*)
   enum LIBRARY_VIEW : uint8_t { LIBRARY_VIEW_LIST = 0, LIBRARY_VIEW_GRID = 1 };
   uint8_t libraryView = LIBRARY_VIEW_LIST;
@@ -434,17 +439,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t moveFinishedToReadFolder = 0;
   // Short press Back goes to file browser instead of home (0 = disabled, 1 = enabled)
   uint8_t backShortToFileBrowser = 0;
-  // Image rendering mode in EPUB reader
-  uint8_t imageRendering = IMAGES_DISPLAY;
   // Tilt-based page turning (X3 only — requires QMI8658 IMU)
   uint8_t tiltPageTurn = TILT_OFF;
   // Master reader-touch toggle on boards with a touch controller.
   uint8_t touchReaderControls = TOUCH_READER_ON;
   // Which gestures turn the page in each direction (PAGE_TURN_GESTURE).
-  uint8_t pageTurnGesture = SWIPE_ONLY;
-  uint8_t previousPageGesture = SWIPE_ONLY;
+  uint8_t pageTurnGesture = TAP_AND_SWIPE;
+  uint8_t previousPageGesture = TAP_AND_SWIPE;
   // Touch zone layout (TAP_TARGETS).
   uint8_t tapTargets = TAP_TARGETS_COLUMNS;
+  // Swipe up or down along the sides of a book's page for brightness (left) and warmth (right).
+  uint8_t sideSwipes = 1;
   // Frontlight quick-panel state. Category-less SettingsList entries persist
   // these without adding them to the regular Settings screen.
   uint8_t frontlightBrightness = 60;
@@ -457,14 +462,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Auto warmth (Settings > Display > Auto warmth, src/util/AutoWarmth.h): the warmth follows the
   // clock. Hours are 0-23 local time; levels 0-100 like frontlightWarmth.
   uint8_t autoWarmthEnabled = 0;
-  uint8_t autoWarmthDayLevel = 25;    // from the reset time until the transition starts
+  uint8_t autoWarmthDayLevel = 30;    // from the reset time until the transition starts
   uint8_t autoWarmthStartHour = 18;   // the warmth starts rising
   uint8_t autoWarmthPeakHour = 22;    // the peak level is reached
   uint8_t autoWarmthPeakLevel = 100;  // held until the reset time
   uint8_t autoWarmthResetHour = 6;    // back to the day level
-  // Restore the saved on/off state after a normal boot or wake. Brightness and
-  // warmth are always remembered even when this is disabled.
-  uint8_t frontlightRestoreOnWake = 1;
+  uint8_t autoWarmthNightMode = 0;    // night mode on from the peak until the reset time
   // What the slide switch controls (boards with one): frontlight on/off or
   // night mode. The switch's position is applied at boot and on each change.
   enum SLIDE_SWITCH_ACTION : uint8_t {
@@ -483,12 +486,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint16_t keyboardLayouts = 0;
   // Bluetooth page turner, saved under the keys lib/BlePageTurner reads and writes (BlePageTurnerJson.h).
   bleturner::Config ble;
-  // Quick Resume: keep current content visible with moon icon instead of showing a static sleep screen.
-  uint8_t quickResumeSleepScreen = QUICK_RESUME_NEVER;
 
   static constexpr uint8_t MIN_SLEEP_TIMEOUT_MINUTES = 1;
-  static constexpr uint8_t SLEEP_TIMEOUT_NEVER_MINUTES = 31;
-  static constexpr uint8_t MAX_SLEEP_TIMEOUT_MINUTES = SLEEP_TIMEOUT_NEVER_MINUTES;
+  static constexpr uint8_t SLEEP_TIMEOUT_NEVER_MINUTES = 31;  // exactly 31: larger values are times
+  static constexpr uint8_t MAX_SLEEP_TIMEOUT_MINUTES = 60;
 
   // Callback to resolve SD card font IDs. Set by SdCardFontSystem::begin().
   // Returns font ID or 0 if not found.
@@ -508,6 +509,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   }
   uint16_t getPowerButtonDuration() const {
     if (shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) return 10;
+    return getPowerButtonHoldDuration();
+  }
+  // The hold that turns the device off, whatever a short click does.
+  static uint16_t getPowerButtonHoldDuration() {
     // EEGO A4: the hold must last 400 ms longer.
     return PowerButtonInput::LONG_PRESS_MS + (BoardConfig::isEegoA4() ? 400 : 0);
   }
@@ -516,13 +521,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   int getReaderFontId(uint8_t pointSize) const;
 
   // Drop the SD font selection and fall back to the built-in family. The reader
-  // point size comes back into BUILTIN_READER_SIZES with it, since that is
+  // point size comes back into BUILTIN_READER_POINT_SIZES with it, since that is
   // the only set a built-in family ships — otherwise the settings UI would keep
   // offering a size nothing renders at. Both fields are persisted in one write.
   void clearSdFontFamily();
 
-  // Kaft offers three sleep screens: book cover, your own picture, or the page as it is. Other
-  // saved choices move to the nearest of these, and the cover filter is off.
+  // Kaft offers three sleep screens: book cover, your own picture, or the page as it is, and a
+  // clock where the device can wake (SleepClock.h). Other saved choices move to the nearest of
+  // these, and the cover filter is off.
   void useKaftSleepScreens();
 
   // Resolved status-bar composition. Consumers read the spec; only settings
@@ -537,7 +543,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   struct StatusBarSpec {
     bool showChapterPageCount = false;  // any page numbers
     bool bookPageNumbers = false;       // estimated book pages instead of the chapter's
-    bool showBookProgressPercent = false;
+    bool showProgressPercent = false;   // instead of page numbers, never with them
+    bool chapterPercent = false;        // the percentage is of the chapter, not the book
     uint8_t titleMode = HIDE_TITLE;  // STATUS_BAR_TITLE
     bool showBattery = false;
     bool showBatteryPercent = false;
@@ -553,7 +560,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     // Visibility of the text lane. Clock hardware presence is the caller's
     // concern: pass halClock.isAvailable(), or true for layout reservation.
     bool textLaneVisible(bool clockAvailable) const {
-      return showChapterPageCount || showBookProgressPercent || showsTitle() || showBattery ||
+      return showChapterPageCount || showProgressPercent || showsTitle() || showBattery ||
              (showsClock() && clockAvailable);
     }
   };

@@ -12,8 +12,10 @@
 #include <HalGPIO.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <JpegToBmpConverter.h>
 #include <Memory.h>
 #include <PNGdec.h>
+#include <PngToBmpConverter.h>
 #include <Xtc.h>
 
 #include <algorithm>
@@ -26,11 +28,12 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "activities/boot_sleep/StatusScreen.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "activities/boot_sleep/StatusScreen.h"
-#include "images/ScreenArt.h"
 #include "images/MoonIcon.h"
+#include "images/ScreenArt.h"
+#include "util/SleepClock.h"
 
 namespace {
 // Metalio: B/W sleep images use the full 0xF7 waveform instead of HALF (two
@@ -154,7 +157,17 @@ bool isValidPngHeader(HalFile& file) {
          supportedBitDepth && supportedColorType && compression == 0 && filter == 0 && interlace == 0;
 }
 
-BitmapPlacement calculateBitmapPlacement(const int bitmapWidth, const int bitmapHeight, const GfxRenderer& renderer) {
+// The picture size for your own picture (and for every picture outside Kaft).
+uint8_t ownPictureSize() {
+  return SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP
+             ? CrossPointSettings::BOOK_COVER_FILL
+             : CrossPointSettings::BOOK_COVER_FIT;
+}
+
+uint8_t bookCoverSize() { return UITheme::getInstance().isKaft() ? SETTINGS.sleepBookCoverSize : ownPictureSize(); }
+
+BitmapPlacement calculateBitmapPlacement(const int bitmapWidth, const int bitmapHeight, const GfxRenderer& renderer,
+                                         const uint8_t size) {
   BitmapPlacement placement;
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
@@ -164,14 +177,14 @@ BitmapPlacement calculateBitmapPlacement(const int bitmapWidth, const int bitmap
     const float screenRatio = static_cast<float>(pageWidth) / static_cast<float>(pageHeight);
 
     if (ratio > screenRatio) {
-      if (SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP) {
+      if (size == CrossPointSettings::BOOK_COVER_FILL) {
         placement.cropX = 1.0f - (screenRatio / ratio);
         ratio = (1.0f - placement.cropX) * static_cast<float>(bitmapWidth) / static_cast<float>(bitmapHeight);
       }
       placement.x = 0;
       placement.y = std::round((static_cast<float>(pageHeight) - static_cast<float>(pageWidth) / ratio) / 2);
     } else {
-      if (SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP) {
+      if (size == CrossPointSettings::BOOK_COVER_FILL) {
         placement.cropY = 1.0f - (ratio / screenRatio);
         ratio = static_cast<float>(bitmapWidth) / ((1.0f - placement.cropY) * static_cast<float>(bitmapHeight));
       }
@@ -184,6 +197,48 @@ BitmapPlacement calculateBitmapPlacement(const int bitmapWidth, const int bitmap
   }
 
   return placement;
+}
+
+// The open book's cover as a BMP on the card, made now if needed; empty when there is none.
+std::string lastBookCoverBmp(const GfxRenderer& renderer, const bool cropped) {
+  if (APP_STATE.openEpubPath.empty()) return {};
+  const bool originalThresholds = useOriginalCoverThresholds(renderer);
+  std::string coverBmpPath;
+
+  // Check if the current book is XTC, TXT, or EPUB
+  if (FsHelpers::hasXtcExtension(APP_STATE.openEpubPath)) {
+    // Handle XTC file
+    Xtc lastXtc(APP_STATE.openEpubPath, "/.crosspoint");
+    if (!lastXtc.load()) {
+      LOG_ERR("SLP", "Failed to load last XTC");
+      return {};
+    }
+
+    if (!lastXtc.generateCoverBmp()) {
+      LOG_ERR("SLP", "Failed to generate XTC cover bmp");
+      return {};
+    }
+
+    coverBmpPath = lastXtc.getCoverBmpPath();
+  } else if (FsHelpers::hasReflowableBookExtension(APP_STATE.openEpubPath)) {
+    // Handle EPUB, TXT, or Markdown file
+    Epub lastEpub(APP_STATE.openEpubPath, "/.crosspoint");
+    // Skip loading css since we only need metadata here
+    if (!lastEpub.load(true, true)) {
+      LOG_ERR("SLP", "Failed to load last book");
+      return {};
+    }
+
+    coverBmpPath = lastEpub.getCoverBmpPath(cropped, originalThresholds);
+    if (!lastEpub.generateCoverBmp(cropped, originalThresholds) && !Storage.exists(coverBmpPath.c_str())) {
+      LOG_ERR("SLP", "Failed to generate cover bmp");
+      return {};
+    }
+  } else {
+    return {};
+  }
+
+  return coverBmpPath;
 }
 
 bool parseOverlayBmpHeader(HalFile& file, OverlayBmpInfo& info, const bool logErrors) {
@@ -366,7 +421,8 @@ bool beginOverlayGrayPlane(GfxRenderer& renderer, const Bitmap* grayCover, const
   }
   renderer.setRenderMode(plane);
   if (!grayCover) return true;
-  const auto placement = calculateBitmapPlacement(grayCover->getWidth(), grayCover->getHeight(), renderer);
+  const auto placement =
+      calculateBitmapPlacement(grayCover->getWidth(), grayCover->getHeight(), renderer, bookCoverSize());
   return renderer.drawBitmap(*grayCover, placement.x, placement.y, renderer.getScreenWidth(),
                              renderer.getScreenHeight(), placement.cropX, placement.cropY);
 }
@@ -405,7 +461,7 @@ AlphaOverlayResult tryRenderTransparentOverlayBmp(HalFile& file, GfxRenderer& re
   OverlayBmpInfo info;
   if (!parseOverlayBmpHeader(file, info, false)) return AlphaOverlayResult::NotAlphaOverlay;
 
-  const auto placement = calculateBitmapPlacement(info.width, info.height, renderer);
+  const auto placement = calculateBitmapPlacement(info.width, info.height, renderer, ownPictureSize());
   auto row = makeUniqueNoThrow<uint8_t[]>(info.rowBytes);
   if (!row) {
     LOG_ERR("SLP", "OOM: transparent overlay row (%u bytes)", static_cast<unsigned>(info.rowBytes));
@@ -489,8 +545,9 @@ HalFile findNextSleepCandidate(HalFile& dir, const SleepRecentKind recentKind, c
     if (name[0] == '\0' || name[0] == '.') continue;
 
     const bool isBmp = FsHelpers::hasBmpExtension(name);
-    const bool isPng = recentKind == SleepRecentKind::Overlay && FsHelpers::hasPngExtension(std::string_view{name});
-    if (!isBmp && !isPng) {
+    const bool isPng = FsHelpers::hasPngExtension(std::string_view{name});
+    const bool isJpg = recentKind == SleepRecentKind::Standard && FsHelpers::hasJpgExtension(std::string_view{name});
+    if (!isBmp && !isPng && !isJpg) {
       LOG_DBG("SLP", "Skipping unsupported sleep image: %s", name);
       continue;
     }
@@ -502,6 +559,7 @@ HalFile findNextSleepCandidate(HalFile& dir, const SleepRecentKind recentKind, c
 
 bool isValidSleepCandidate(HalFile& file, const char* name) {
   if (FsHelpers::hasPngExtension(std::string_view{name})) return isValidPngHeader(file);
+  if (FsHelpers::hasJpgExtension(std::string_view{name})) return file.read() == 0xFF && file.read() == 0xD8;
   Bitmap bitmap(file);
   return bitmap.parseHeaders() == BmpReaderError::Ok;
 }
@@ -709,13 +767,9 @@ void SleepActivity::onEnter() {
   Activity::onEnter();
   // A choice Kaft doesn't offer can still arrive from the web settings page.
   if (UITheme::getInstance().isKaft()) SETTINGS.useKaftSleepScreens();
+  sleepclock::stop();  // drawn again below if Clock is chosen
 
-  const bool renderQuickResume =
-      SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
-      (fromTimeout &&
-       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
-
-  if (renderQuickResume) {
+  if (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME) {
     // Quick Resume keeps the current frame as-is, so the driver's inversion
     // state stays too: a night-mode page sleeps in night polarity, and the
     // moon icon inverts with it at transfer like any other draw.
@@ -776,28 +830,33 @@ void SleepActivity::onEnter() {
       } else {
         return renderCustomSleepScreen();
       }
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::CLOCK):
+      return renderClockSleepScreen();
     default:
       return renderDefaultSleepScreen();
   }
 }
 
-bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
+bool SleepActivity::renderCustomSleepPicture(const std::string& path) const {
   HalFile file;
   if (!Storage.openFileForRead("SLP", path, file)) return false;
+  const bool jpg = FsHelpers::hasJpgExtension(path);
+  const bool png = FsHelpers::hasPngExtension(path);
+  const bool bmp = !jpg && !png;
   Bitmap source(file);
-  if (source.parseHeaders() != BmpReaderError::Ok) return false;
+  if (bmp && source.parseHeaders() != BmpReaderError::Ok) return false;
   LOG_DBG("SLP", "Loading: %s", path.c_str());
 
   const bool thresholds = useOriginalCoverThresholds(renderer);
-  bool screenReady;
-  {
+  bool screenReady = false;
+  if (bmp) {
     // The image is in panel pixels; under UI scale the screen size would be in logical units.
     [[maybe_unused]] const GfxRenderer::PhysicalScope physical(renderer);
     screenReady = source.getWidth() == renderer.getScreenWidth() && source.getHeight() == renderer.getScreenHeight() &&
                   source.hasNativePalette();
   }
   if (screenReady) {
-    renderBitmapSleepScreen(source);
+    renderBitmapSleepScreen(source, ownPictureSize());
     return true;
   }
 
@@ -805,7 +864,7 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
   const bool crop = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
   // Without a cover filter, gray-UI panels draw the sleep image in 16 levels from 8-bit gray data, so
   // the cache is 8-bit and never needs a 2-bit pass. B/W images keep the B/W path.
-  const bool gray8 = CROSSPOINT_GRAY_UI && !source.is1Bit() &&
+  const bool gray8 = CROSSPOINT_GRAY_UI && !(bmp && source.is1Bit()) &&
                      SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER;
   // Same-sized BMPs share a byte count, so the key includes mtime; |n avoids reusing old dithered caches;
   // |g marks the 8-bit gray cache.
@@ -813,14 +872,24 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
                           '|' + std::to_string(renderer.getScreenWidth()) + 'x' +
                           std::to_string(renderer.getScreenHeight()) + (crop ? "|c" : "|f") +
                           (thresholds ? std::string("|t") + panelGrayLevelsTag() : "") +
-                          (source.hasNativePalette() ? "|n" : "") + (gray8 ? "|g" : "");
+                          (bmp && source.hasNativePalette() ? "|n" : "") + (gray8 ? "|g" : "");
   const std::string cachePath = "/.crosspoint/sleep_" + std::to_string(std::hash<std::string>{}(key)) + ".bmp";
   if (!Storage.exists(cachePath.c_str())) {
     const std::string tmpPath = cachePath + ".tmp";
     HalFile out;
-    bool ok = Storage.openFileForWrite("SLP", tmpPath, out) &&
-              (gray8 ? BmpToBmpConverter::bmpFileToGray8BmpStream(file, out, crop)
-                     : BmpToBmpConverter::bmpFileToBmpStream(file, out, crop, thresholds));
+    const auto convert = [&] {
+      if (jpg) {
+        return gray8 ? JpegToBmpConverter::jpegFileToGray8BmpStream(file, out, crop)
+                     : JpegToBmpConverter::jpegFileToBmpStream(file, out, crop, thresholds);
+      }
+      if (png) {
+        return gray8 ? PngToBmpConverter::pngFileToGray8BmpStream(file, out, crop)
+                     : PngToBmpConverter::pngFileToBmpStream(file, out, crop, thresholds);
+      }
+      return gray8 ? BmpToBmpConverter::bmpFileToGray8BmpStream(file, out, crop)
+                   : BmpToBmpConverter::bmpFileToBmpStream(file, out, crop, thresholds);
+    };
+    bool ok = Storage.openFileForWrite("SLP", tmpPath, out) && convert();
     if (out.isOpen()) ok = out.close() && ok;
     ok = ok && Storage.rename(tmpPath.c_str(), cachePath.c_str());
     if (!ok) Storage.remove(tmpPath.c_str());
@@ -831,30 +900,38 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
     Bitmap bitmap(cached, gray8, gray8 && thresholds);
     const BmpReaderError err = bitmap.parseHeaders();
     if (err == BmpReaderError::Ok) {
-      renderBitmapSleepScreen(bitmap);
+      renderBitmapSleepScreen(bitmap, ownPictureSize());
       return true;
     }
     cached.close();
     // No memory for the ditherer does not make the cache bad.
     if (err != BmpReaderError::OomDitherer) Storage.remove(cachePath.c_str());
   }
+  if (!bmp) {
+    LOG_ERR("SLP", "Sleep image conversion failed: %s", path.c_str());
+    return false;
+  }
   LOG_ERR("SLP", "Sleep image conversion failed; drawing %s directly", path.c_str());
 
   Bitmap bitmap(file, true, thresholds);
   if (bitmap.parseHeaders() != BmpReaderError::Ok) return false;
-  renderBitmapSleepScreen(bitmap);
+  renderBitmapSleepScreen(bitmap, ownPictureSize());
   return true;
 }
 
 void SleepActivity::renderCustomSleepScreen() const {
-  // /sleep.bmp on the SD root takes priority over both custom sleep directories.
-  if (renderCustomSleepBmp("/sleep.bmp")) return;
+  // The chosen picture, then /sleep.bmp on the SD root, then both custom sleep directories.
+  const bool folderChosen = strcmp(SETTINGS.sleepPicture, CrossPointSettings::SLEEP_PICTURE_FOLDER) == 0;
+  if (!folderChosen) {
+    if (SETTINGS.sleepPicture[0] != '\0' && renderCustomSleepPicture(SETTINGS.sleepPicture)) return;
+    if (renderCustomSleepPicture("/sleep.bmp")) return;
+  }
 
   std::string selectedPath;
   selectRandomSleepFile("/.sleep", "/sleep", SleepRecentKind::Standard, selectedPath);
   if (!selectedPath.empty()) {
     delay(100);
-    if (renderCustomSleepBmp(selectedPath)) return;
+    if (renderCustomSleepPicture(selectedPath)) return;
   }
 
   renderDefaultSleepScreen();
@@ -881,15 +958,28 @@ void SleepActivity::renderDefaultSleepScreen() const {
   renderer.displayBuffer(kSleepClean);
 }
 
-void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool preserveBackground) const {
+void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const uint8_t size,
+                                            const bool preserveBackground) const {
   [[maybe_unused]] const GfxRenderer::PhysicalScope physical(renderer);
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
-  const auto placement = calculateBitmapPlacement(bitmap.getWidth(), bitmap.getHeight(), renderer);
+  const auto placement = calculateBitmapPlacement(bitmap.getWidth(), bitmap.getHeight(), renderer, size);
   const int x = placement.x;
   const int y = placement.y;
   const float cropX = placement.cropX;
   const float cropY = placement.cropY;
+  const bool tiled = size == CrossPointSettings::BOOK_COVER_TILED;
+  // Draws the picture in the current render mode, with its mirrored copies when tiled.
+  const auto drawPicture = [&] {
+    if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, preserveBackground)) return false;
+    if (tiled) {
+      const float scale = std::min({1.0f, static_cast<float>(pageWidth) / bitmap.getWidth(),
+                                    static_cast<float>(pageHeight) / bitmap.getHeight()});
+      renderer.mirrorFrameEdges(x, y, static_cast<int>(std::floor((bitmap.getWidth() - 1) * scale)) + 1,
+                                static_cast<int>(std::floor((bitmap.getHeight() - 1) * scale)) + 1);
+    }
+    return true;
+  };
 
   LOG_DBG("SLP", "bitmap %d x %d, screen %d x %d", bitmap.getWidth(), bitmap.getHeight(), pageWidth, pageHeight);
   LOG_DBG("SLP", "drawing to %d x %d", x, y);
@@ -910,7 +1000,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
   // 16 levels. Otherwise it is drawn in the four tones below.
   if (!preserveBackground && overlayCover != &bitmap &&
       SETTINGS.sleepScreenCoverFilter == CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER) {
-    if (renderer.displayGray16Bitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY)) {
+    if (renderer.displayGray16Bitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, tiled)) {
       drewGray16Image = true;
       return;
     }
@@ -921,7 +1011,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
   }
 #endif
 
-  if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, preserveBackground)) {
+  if (!drawPicture()) {
     renderer.displayBuffer(kSleepClean);
     return;
   }
@@ -980,7 +1070,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
         renderer.clearScreen(absolute ? 0xFF : 0x00);
         renderer.setRenderMode(plane);
       }
-      if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, preserveBackground)) {
+      if (!drawPicture()) {
         ready = false;
         break;
       }
@@ -1012,7 +1102,7 @@ bool SleepActivity::renderSleepOverlayFile(HalFile& file, const char* pathForLog
   LOG_DBG("SLP", "Rendering regular BMP sleep overlay: %s (%dx%d)", pathForLog, bitmap.getWidth(), bitmap.getHeight());
   // drawBitmap leaves white pixels untouched; skipping the initial clear makes
   // them transparent while retaining the existing grayscale pipeline.
-  renderBitmapSleepScreen(bitmap, true);
+  renderBitmapSleepScreen(bitmap, ownPictureSize(), true);
   return true;
 }
 
@@ -1021,7 +1111,7 @@ bool SleepActivity::renderTransparentOverlayPng(const std::string& path) const {
   ImageDimensions dimensions;
   if (!PngToFramebufferConverter::getDimensionsStatic(path, dimensions)) return false;
 
-  const auto placement = calculateBitmapPlacement(dimensions.width, dimensions.height, renderer);
+  const auto placement = calculateBitmapPlacement(dimensions.width, dimensions.height, renderer, ownPictureSize());
   RenderConfig config;
   config.x = placement.x;
   config.y = placement.y;
@@ -1094,7 +1184,7 @@ void SleepActivity::renderTransparentCustomSleepScreen() const {
     // Show the plain cover.
     const Bitmap& cover = *overlayCover;
     overlayCover = nullptr;
-    if (cover.rewindToData() == BmpReaderError::Ok) return renderBitmapSleepScreen(cover);
+    if (cover.rewindToData() == BmpReaderError::Ok) return renderBitmapSleepScreen(cover, bookCoverSize());
   }
   renderDefaultSleepScreen();
 }
@@ -1119,42 +1209,9 @@ void SleepActivity::renderCoverSleepScreen() const {
     return (this->*renderNoCoverSleepScreen)();
   }
 
-  const bool originalThresholds = useOriginalCoverThresholds(renderer);
-  std::string coverBmpPath;
-  bool cropped = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
-
-  // Check if the current book is XTC, TXT, or EPUB
-  if (FsHelpers::hasXtcExtension(APP_STATE.openEpubPath)) {
-    // Handle XTC file
-    Xtc lastXtc(APP_STATE.openEpubPath, "/.crosspoint");
-    if (!lastXtc.load()) {
-      LOG_ERR("SLP", "Failed to load last XTC");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    if (!lastXtc.generateCoverBmp()) {
-      LOG_ERR("SLP", "Failed to generate XTC cover bmp");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    coverBmpPath = lastXtc.getCoverBmpPath();
-  } else if (FsHelpers::hasReflowableBookExtension(APP_STATE.openEpubPath)) {
-    // Handle EPUB, TXT, or Markdown file
-    Epub lastEpub(APP_STATE.openEpubPath, "/.crosspoint");
-    // Skip loading css since we only need metadata here
-    if (!lastEpub.load(true, true)) {
-      LOG_ERR("SLP", "Failed to load last book");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-
-    coverBmpPath = lastEpub.getCoverBmpPath(cropped, originalThresholds);
-    if (!lastEpub.generateCoverBmp(cropped, originalThresholds) && !Storage.exists(coverBmpPath.c_str())) {
-      LOG_ERR("SLP", "Failed to generate cover bmp");
-      return (this->*renderNoCoverSleepScreen)();
-    }
-  } else {
-    return (this->*renderNoCoverSleepScreen)();
-  }
+  const uint8_t size = bookCoverSize();
+  const std::string coverBmpPath = lastBookCoverBmp(renderer, size == CrossPointSettings::BOOK_COVER_FILL);
+  if (coverBmpPath.empty()) return (this->*renderNoCoverSleepScreen)();
 
   HalFile file;
   if (Storage.openFileForRead("SLP", coverBmpPath, file)) {
@@ -1162,13 +1219,45 @@ void SleepActivity::renderCoverSleepScreen() const {
     if (bitmap.parseHeaders() == BmpReaderError::Ok) {
       LOG_DBG("SLP", "Rendering sleep cover: %s", coverBmpPath.c_str());
       if (withOverlay) overlayCover = &bitmap;
-      renderBitmapSleepScreen(bitmap);
+      renderBitmapSleepScreen(bitmap, size);
       overlayCover = nullptr;
       return;
     }
   }
 
   return (this->*renderNoCoverSleepScreen)();
+}
+
+// Kaft's sleep clock. The device wakes every minute to redraw it (util/SleepClock.h).
+void SleepActivity::renderClockSleepScreen() const {
+  if (SETTINGS.sleepClockCover && sleepclock::coverSupported() && renderClockWithCover()) return;
+  if (!sleepclock::drawForSleep(renderer)) renderDefaultSleepScreen();
+}
+
+// The open book's cover, scaled to fill the box of the four digits, seen through them.
+bool SleepActivity::renderClockWithCover() const {
+#if CROSSPOINT_GRAY_UI
+  const std::string path = lastBookCoverBmp(renderer, /*cropped=*/true);
+  HalFile file;
+  if (path.empty() || !Storage.openFileForRead("SLP", path, file)) return false;
+  Bitmap bitmap(file);
+  if (bitmap.parseHeaders() != BmpReaderError::Ok) return false;
+  {
+    const GfxRenderer::PhysicalScope physical(renderer);
+    int x, y, width, height;
+    sleepclock::digitsArea(renderer, x, y, width, height);
+    // Crop the cover to the box's shape, then scale it to the box.
+    const float ratio = static_cast<float>(bitmap.getWidth()) / static_cast<float>(bitmap.getHeight());
+    const float boxRatio = static_cast<float>(width) / static_cast<float>(height);
+    const float cropX = ratio > boxRatio ? 1.0f - boxRatio / ratio : 0.0f;
+    const float cropY = ratio > boxRatio ? 0.0f : 1.0f - ratio / boxRatio;
+    if (!renderer.drawGray16Bitmap(bitmap, x, y, width, height, cropX, cropY)) return false;
+  }
+  file.close();
+  return sleepclock::drawForSleep(renderer, /*withCover=*/true);
+#else
+  return false;
+#endif
 }
 
 void SleepActivity::renderLastScreenSleepScreen() const {

@@ -109,6 +109,13 @@ class GfxRenderer {
   bool fadingFix;
   uint8_t* frameBuffer = nullptr;
   uint32_t frameBufferLoans = 0;
+  bool displayHeld_ = false;
+  mutable bool bookPageShown_ = false;  // see uncoverPage()
+  mutable bool pageCovered_ = false;    // see markPageCovered()
+  // See softEdgesDue().
+  mutable std::atomic<bool> softEdgesLeft_{false};
+  mutable std::atomic<unsigned long> quickFrameMs_{0};
+  void holdInkNextFrame() const;
   uint16_t panelWidth = HalDisplay::DISPLAY_WIDTH;
   uint16_t panelHeight = HalDisplay::DISPLAY_HEIGHT;
   uint16_t panelWidthBytes = HalDisplay::DISPLAY_WIDTH_BYTES;
@@ -181,10 +188,15 @@ class GfxRenderer {
   // (displayGray4Frame). Invalid after any other kind of panel update.
   mutable uint32_t* grayRowHash_ = nullptr;
   mutable bool grayRowHashValid_ = false;
-  bool smallGray4Change() const;
-  // Scroll steps (markScrollFrame) take the overlay path even when most rows
-  // changed; a Direct frame (markSettleFrame, or any new screen) clears the
-  // ghost they may leave.
+  bool smallGray4Change(bool inverted) const;
+  // Percent of the screen redrawn by Held passes since the last clean refresh
+  // (Direct, Half or Full). Book pages in between do not clean it.
+  mutable int heldChangeSum_ = 0;
+  // Nothing is known of the glass at the start: the first gray frame cleans it.
+  mutable bool cleanFirstFrame_ = true;
+  // Scroll steps (markScrollFrame) are Direct frames, or Held ones on a panel
+  // without Direct. The settle frame below is for a scroll step on a panel with
+  // Direct that did not take it, which currently never happens.
   mutable std::atomic<bool> scrollFrame_{false};
   mutable std::atomic<bool> settleFrame_{false};
   mutable std::atomic<bool> scrollGhost_{false};
@@ -198,8 +210,8 @@ class GfxRenderer {
   // Compose rows [y0, y1) of grayImage_ across the full line width.
   void composeGrayImageRows(int y0, int y1) const;
   // The same frame on a four-tone panel (X4 Pro): each level goes to the
-  // nearest tone, flat: a Direct frame for a new screen, the B/W base plus gray
-  // pass for a small change.
+  // nearest tone, flat: a Direct frame for a new screen; for a smaller change a
+  // Held pass, or the B/W base plus gray pass where Held is not available.
   bool displayGray4Frame(HalDisplay::RefreshMode refreshMode) const;
   // A 16-level panel, or a four-tone one that takes a gray pass.
   bool grayFrameSupported() const;
@@ -208,6 +220,11 @@ class GfxRenderer {
                         int cropPixY) const;
   // Ink of panel pixel (px, py) as drawn so far.
   uint8_t grayUnder(int px, int py) const;
+#if CROSSPOINT_GRAY_UI_4TONE
+  // grayRectPixels(): the panel bounds (x0, y0, x1, y1) of a rect wholly on
+  // screen, and of its part inside the clip (empty when none is).
+  bool grayRectBounds(int x, int y, int width, int height, int bounds[4], int clipped[4]) const;
+#endif
   // Blend ink `target` over logical pixel (x, y) at coverage / 256.
   void grayBlend(int x, int y, int target, int coverage) const;
   void recordGlyphInk(const uint8_t* bitmap, int width, int height, const glyphBitmap::Frame& physical, bool twoBit,
@@ -382,19 +399,25 @@ class GfxRenderer {
   // Always returns logical UI units, independent of the render task's PhysicalScope.
   void tapToLogical(float nx, float ny, int& outX, int& outY) const;
   void displayBuffer(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const;
-  // Four-tone panels (X4 Pro): the next fast frame is a scroll step. It takes
-  // the no-flash overlay path however many rows moved (Direct still when no
-  // earlier frame is recorded); markSettleFrame() then asks for one clean
-  // Direct frame once scrolling has stopped (scrollSettleDue). No-ops elsewhere.
+  // Four-tone panels (X4 Pro): the next fast frame is a scroll step, shown as
+  // one Direct frame. scrollSettleDue() and markSettleFrame() would clean up
+  // after a scroll step shown without a flash. No-ops elsewhere.
 #if CROSSPOINT_GRAY_UI_4TONE
   void markScrollFrame() const { scrollFrame_ = true; }
+  // After a silent reboot: the first frame is an ordinary one, without the extra clean refresh.
+  void skipFirstClean() const { cleanFirstFrame_ = false; }
   bool scrollSettleDue(unsigned long now) const;
   void markSettleFrame() const { settleFrame_ = true; }
 #else
   void markScrollFrame() const {}
+  void skipFirstClean() const {}
   bool scrollSettleDue(unsigned long) const { return false; }
   void markSettleFrame() const {}
 #endif
+  // While held, displayBuffer(), displayBufferAsync() and displayWindow() do nothing: a screen can be
+  // drawn as the background of the frame that follows. Render task only, under the RenderLock.
+  void holdDisplay(bool held) { displayHeld_ = held; }
+
   // One-shot: the next displayBuffer(), displayBufferAsync(), or
   // displayGrayscaleBase() call uses `mode`
   // instead of what its caller asked for, then the override clears itself.
@@ -409,9 +432,13 @@ class GfxRenderer {
   // grayscale strip rendering) can overlap the panel's refresh time. The
   // framebuffer must stay untouched until waitRefreshComplete(). Falls back to
   // a blocking refresh when fadingFix is enabled or the panel lacks deferral
-  // support. See HalDisplay::displayBufferAsync for the baseline contract.
+  // support. A 16-level gray frame is copied first, so the caller may draw the
+  // next one at once. It is also a quick one (see softEdgesDue()), so only for key
+  // presses. See HalDisplay::displayBufferAsync for the baseline contract.
   void displayBufferAsync(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const;
   void waitRefreshComplete() const;
+  // displayBufferAsync()'s frame is still being drawn.
+  bool refreshBusy() const;
   // True when displayBufferAsync() genuinely overlaps: panel defers and
   // fadingFix isn't forcing the blocking path. Callers can skip overlap
   // scaffolding (e.g. whole-plane grayscale buffers) when false.
@@ -488,10 +515,12 @@ class GfxRenderer {
   // PreserveInk adds the pattern's black pixels without clearing existing ink.
   void fillRectDither(int x, int y, int width, int height, Color color, DitherMode mode = DitherMode::Replace) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, Color color) const;
-  // Overlay gray passes (GRAYSCALE_LSB/MSB) only: marks a rounded rect light or
-  // dark gray in the planes being rendered. The B/W base must be black there.
+  // Overlay gray passes (GRAYSCALE_LSB/MSB) only: marks a rounded rect in the planes
+  // being rendered. The B/W base must be black there. Flat is the light gray of menus,
+  // for panels whose grayscaleCapabilities() say flatGray; Light is that of letter edges.
+  enum class OverlayGray : uint8_t { Light, Dark, Flat };
   void fillRoundedOverlayGray(int x, int y, int width, int height, int cornerRadius, bool roundLeft, bool roundRight,
-                              bool dark) const;
+                              OverlayGray tone) const;
   void fillRoundedRect(int x, int y, int width, int height, int cornerRadius, bool roundTopLeft, bool roundTopRight,
                        bool roundBottomLeft, bool roundBottomRight, Color color) const;
   void drawImage(const uint8_t bitmap[], int x, int y, int width, int height) const;
@@ -504,6 +533,10 @@ class GfxRenderer {
     hiResIconCount_ = count;
   }
 #endif
+  // Dim the rect with a sparse pattern of 1-pixel black dots, one panel pixel
+  // in 4, on the panel grid. Pure black and white, so it needs
+  // no gray pass, and it is idempotent. Works in any frame, and on boards without gray UI.
+  void veilDots(int x, int y, int width, int height) const;
 #if CROSSPOINT_GRAY_UI
   // Draw a 1-bit mask (row-major, MSB first, natural orientation) scaled to
   // width x height at (x, y). `inkIsZero` says which bit value is ink; black
@@ -518,9 +551,40 @@ class GfxRenderer {
   // In a gray frame, move every pixel in the rect `permille`/1000 of the way
   // toward black (paper included): a translucent black veil. Not idempotent.
   void veilGray(int x, int y, int width, int height, int permille) const;
+  // A sheet, menu or dimming was drawn over the book page. Until uncoverPage(),
+  // gray frames leave pixels that stay black alone: reinforcing them would make
+  // the dimmed text heavier than the text under the sheet. Set by veilDots(); a
+  // sheet without dimming sets it itself. Nothing happens outside a book.
+  void markPageCovered() const { pageCovered_ = bookPageShown_; }
+  // Call before showing the book page with nothing over it.
+  void uncoverPage() const;
+  // The book is closed.
+  void leaveBookPage() const { bookPageShown_ = pageCovered_ = false; }
+  // On a 16-level panel a fast gray frame shown with displayBufferAsync() is a
+  // quick one: a few soft edges may keep their old tone. Once input has paused,
+  // softEdgesDue() turns true and settleSoftEdges() draws them, from the image
+  // last shown. displayBuffer() draws everything in one frame.
+  bool softEdgesDue(unsigned long now) const;
+  void settleSoftEdges() const;
   // In a gray frame, replace every pixel's level in the rect (0 white .. 15
   // black, paper included) with lut[level]: fades, tone curves.
   void remapGray(int x, int y, int width, int height, const uint8_t lut[16]) const;
+#if CROSSPOINT_GRAY_UI_4TONE
+  // For the X4 Pro's list cover cache (KaftList.cpp).
+  // In a gray frame, the panel pixels in a rect wholly on screen; 0 otherwise.
+  // copyGrayRect() keeps that many levels from a rect also inside the clip,
+  // and pasteGrayRect() puts them back in a rect of the same size, anywhere
+  // on screen, clipped.
+  size_t grayRectPixels(int x, int y, int width, int height) const;
+  bool copyGrayRect(int x, int y, int width, int height, uint8_t* levels) const;
+  bool pasteGrayRect(int x, int y, int width, int height, const uint8_t* levels) const;
+#endif
+#else
+  void markPageCovered() const {}
+  void uncoverPage() const {}
+  void leaveBookPage() const {}
+  bool softEdgesDue(unsigned long) const { return false; }
+  void settleSoftEdges() const {}
 #endif
   // Board UI scale (BoardProfile::uiScale). While active, every public draw
   // and measure call takes and returns logical coordinates, multiplied by the
@@ -552,6 +616,9 @@ class GfxRenderer {
   // Counter-invert content images in the logical framebuffer so output-level
   // dark mode leaves their original polarity unchanged.
   void preserveImagePolarity(int x, int y, int width, int height) const;
+  // Fill the frame around a picture already drawn at this box (panel pixels,
+  // so inside a PhysicalScope) with mirrored copies of it.
+  void mirrorFrameEdges(int x, int y, int width, int height) const;
   void fillPolygon(const int* xPoints, const int* yPoints, int numPoints, bool state = true) const;
 
   // Snapshot / restore a screen-coordinate framebuffer region (byte-aligned in
@@ -690,8 +757,19 @@ class GfxRenderer {
   // 8-bit gray copy stored after it. False, with nothing shown, when there is
   // neither or the panel takes no 16-level image; the bitmap's read position
   // is then undefined (rewindToData() before drawing it another way).
+  // mirrorEdges fills the screen around the picture with mirrored copies.
   bool displayGray16Bitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0,
-                           float cropY = 0) const;
+                           float cropY = 0, bool mirrorEdges = false) const;
+  // The same picture into gray16Image() only, for a caller that changes it before showing it.
+  bool drawGray16Bitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0,
+                        float cropY = 0, bool mirrorEdges = false) const;
+  // The packed 16-level image (panel layout, 4 bpp, 0 = white), allocated on first use; null when
+  // out of memory.
+  uint8_t* gray16Image() const;
+  // Show gray16Image() with the panel's own table. fast: only the pixels that change.
+  bool showGray16Image(bool fast) const;
+  // Where a screen point lands on the panel (gray16Image() is in panel layout).
+  void panelPoint(int x, int y, int& px, int& py) const;
 #if CROSSPOINT_GRAY_UI_FULL_TONE
   // Gray frames only: draw an 8-bit luminance image held in memory (top row
   // first) scaled to the box, in one pass. `tone` maps each ink level
@@ -732,6 +810,7 @@ class GfxRenderer {
   // numRows)), bypassing the framebuffer. Check grayscaleCapabilities(mode).stripUploads
   // with the same grayscale mode used for the planes.
   void writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* scratch, int yStart, int numRows) const;
+  bool hasStoredBwBuffer() const { return !bwBufferChunks.empty() && bwBufferChunks[0] != nullptr; }
   bool storeBwBuffer();  // Returns true if buffer was stored successfully
   // Restore and free the stored buffer. resyncPanelBaseline rewrites the
   // controller's differential baseline to the restored frame — correct after

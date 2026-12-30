@@ -80,15 +80,16 @@ void KOReaderSettingsActivity::activateIndex(const int index) {
   // lingering flash would gray an unrelated row.
   app.clearTapFlash();
   if (index == IDX_USERNAME) {
-    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_KOREADER_USERNAME),
-                                                                   KOREADER_STORE.getUsername(), 64, InputType::Text),
-                           [this](const ActivityResult& result) {
-                             if (!result.isCancelled) {
-                               const auto& kb = std::get<KeyboardResult>(result.data);
-                               KOREADER_STORE.setCredentials(kb.text, KOREADER_STORE.getPassword());
-                               KOREADER_STORE.saveToFile();
-                             }
-                           });
+    startActivityForResult(
+        std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_KOREADER_USERNAME),
+                                                KOREADER_STORE.getUsername(), 64, InputType::Credential),
+        [this](const ActivityResult& result) {
+          if (!result.isCancelled) {
+            const auto& kb = std::get<KeyboardResult>(result.data);
+            KOREADER_STORE.setCredentials(kb.text, KOREADER_STORE.getPassword());
+            KOREADER_STORE.saveToFile();
+          }
+        });
   } else if (index == IDX_PASSWORD) {
     startActivityForResult(
         std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_KOREADER_PASSWORD),
@@ -125,24 +126,24 @@ void KOReaderSettingsActivity::activateIndex(const int index) {
     const size_t slot = static_cast<size_t>(index == IDX_CUSTOM_HEADER_1 ? 0 : 1);
     const StrId label = index == IDX_CUSTOM_HEADER_1 ? StrId::STR_CUSTOM_HEADER_1 : StrId::STR_CUSTOM_HEADER_2;
     const std::string prefill = formatHttpHeaderLine(KOREADER_STORE.getCustomHeaders()[slot]);
-    startActivityForResult(
-        std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(label), prefill, 160, InputType::Text),
-        [this, slot](const ActivityResult& result) {
-          if (!result.isCancelled) {
-            const auto& kb = std::get<KeyboardResult>(result.data);
-            HttpHeader header;
-            parseHttpHeaderLine(kb.text, header);
-            KOREADER_STORE.setCustomHeader(slot, header.name, header.value);
-            KOREADER_STORE.saveToFile();
-          }
-        });
+    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(label), prefill, 160,
+                                                                   InputType::Credential),
+                           [this, slot](const ActivityResult& result) {
+                             if (!result.isCancelled) {
+                               const auto& kb = std::get<KeyboardResult>(result.data);
+                               HttpHeader header;
+                               parseHttpHeaderLine(kb.text, header);
+                               KOREADER_STORE.setCustomHeader(slot, header.name, header.value);
+                               KOREADER_STORE.saveToFile();
+                             }
+                           });
   } else if (index == IDX_MATCH_METHOD) {
-    // Choice 0 = filename, 1 = binary.
-    openChoice(StrId::STR_DOCUMENT_MATCHING, {StrId::STR_FILENAME, StrId::STR_BINARY},
-               KOREADER_STORE.getMatchMethod() == DocumentMatchMethod::FILENAME ? 0 : 1, [](const int selected) {
-                 KOREADER_STORE.setMatchMethod(selected == 0 ? DocumentMatchMethod::FILENAME
-                                                             : DocumentMatchMethod::BINARY);
-               });
+    // Choice 0 = binary, 1 = filename: the default first, as on Kaft for KOReader.
+    openChoice(
+        StrId::STR_DOCUMENT_MATCHING, {StrId::STR_BINARY, StrId::STR_FILENAME},
+        KOREADER_STORE.getMatchMethod() == DocumentMatchMethod::BINARY ? 0 : 1, [](const int selected) {
+          KOREADER_STORE.setMatchMethod(selected == 0 ? DocumentMatchMethod::BINARY : DocumentMatchMethod::FILENAME);
+        });
   } else if (index == IDX_SEND_METADATA) {
     KOREADER_STORE.setSendMetadata(!KOREADER_STORE.getSendMetadata());
     KOREADER_STORE.saveToFile();
@@ -185,7 +186,7 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
       const auto username = KOREADER_STORE.getUsername();
       rowValues_[i] = username.empty() ? tr(STR_NOT_SET) : username;
     } else if (i == IDX_PASSWORD) {
-      rowValues_[i] = KOREADER_STORE.getPassword().empty() ? tr(STR_NOT_SET) : "******";
+      rowValues_[i] = KOREADER_STORE.getPassword().empty() ? tr(STR_NOT_SET) : "••••••";
     } else if (i == IDX_SERVER_URL) {
       rowValues_[i] = KOREADER_STORE.getServerUrl();
       if (rowValues_[i].empty()) {
@@ -212,7 +213,7 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
       rowValues_[i] =
           KOREADER_STORE.getSyncBehavior() == KOReaderSyncBehavior::SMART ? tr(STR_SMART_SYNC) : tr(STR_ASK_EVERY_TIME);
     } else {
-      rowValues_[i] = KOREADER_STORE.hasCredentials() ? "" : std::string("[") + tr(STR_SET_CREDENTIALS_FIRST) + "]";
+      rowValues_[i] = KOREADER_STORE.hasCredentials() ? "" : tr(STR_SET_CREDENTIALS_FIRST);
     }
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
   }

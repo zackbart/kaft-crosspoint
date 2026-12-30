@@ -117,7 +117,7 @@ void ClipSelectionActivity::onEnter() {
       cancel();
       return;
     }
-    selected = rangeStart = hit;
+    selectWholeWord(hit);
     ignoreInitialTouch = true;
   }
   requestUpdate();
@@ -350,6 +350,40 @@ void ClipSelectionActivity::selectIndex(const int index) {
   requestUpdate();
 }
 
+// A word hyphenated over two lines is two boxes; the first carries the added hyphen.
+bool ClipSelectionActivity::continuesInNext(const int index) const {
+  if (index < 0 || index + 1 >= static_cast<int>(wordCount)) return false;
+  const WordBox& word = words[index];
+  const WordBox& next = words[index + 1];
+  return word.discretionaryHyphen && next.row == word.row + 1 && next.pageOffset == word.pageOffset;
+}
+
+int ClipSelectionActivity::wordStart(int index) const {
+  while (continuesInNext(index - 1)) --index;
+  return index;
+}
+
+int ClipSelectionActivity::wordEnd(int index) const {
+  while (continuesInNext(index)) ++index;
+  return index;
+}
+
+void ClipSelectionActivity::selectWholeWord(const int index) {
+  rangeStart = wordStart(index);
+  selected = wordEnd(index);
+}
+
+void ClipSelectionActivity::dragSelectionTo(const int index) {
+  // The fixed end keeps its whole word, also when the finger crosses to its other side.
+  const bool backward = index < wordStart(rangeStart);
+  const int anchor = backward ? wordEnd(rangeStart) : wordStart(rangeStart);
+  if (anchor != rangeStart) {
+    rangeStart = anchor;
+    requestUpdate();
+  }
+  selectIndex(backward ? wordStart(index) : wordEnd(index));
+}
+
 void ClipSelectionActivity::moveToPage(const int pageOffset) {
   if (pageOffset < 0 || pageOffset >= static_cast<int>(pageCount()) || pageOffset == currentPageOffset) return;
   for (int i = 0; i < static_cast<int>(wordCount); ++i) {
@@ -452,6 +486,8 @@ void ClipSelectionActivity::cancel() {
 }
 
 bool ClipSelectionActivity::handleHomeGesture() {
+  // The swipe goes home, unless the finger was dragging the selection.
+  if (mappedInput.wasHomeSwipe()) return touchDragSelecting;
   cancel();
   return true;
 }
@@ -512,13 +548,17 @@ void ClipSelectionActivity::loop() {
                            selectionGeometry::contains(handleRect(first, true), touchX, touchY);
       const bool onEnd = words[last].pageOffset == currentPageOffset &&
                          selectionGeometry::contains(handleRect(last, false), touchX, touchY);
-      if (!onStart && !onEnd && !selectionContains(touchX, touchY)) cancel();
+      if (!onStart && !onEnd && !selectionContains(touchX, touchY)) {
+        haptic_feedback::touchAction();
+        cancel();
+      }
     } else {
+      haptic_feedback::touchAction();
       const int hit = wordAt(touchX, touchY);
       if (hit < 0) {
         cancel();
       } else {
-        selected = rangeStart = hit;
+        selectWholeWord(hit);
         requestUpdate();
       }
     }
@@ -533,7 +573,7 @@ void ClipSelectionActivity::loop() {
 
       const int hit = dragWordAt(touchX + dragOffsetX, touchY + dragOffsetY);
       if (hit >= 0) {
-        selectIndex(hit);
+        dragSelectionTo(hit);
       }
 
       // Hold at the bottom edge or on the final word to extend onto the next page.
@@ -586,7 +626,7 @@ void ClipSelectionActivity::loop() {
     }
     const int hit = wordAt(touchX, touchY);
     if (hit >= 0) {
-      selected = rangeStart = hit;
+      selectWholeWord(hit);
       dragOffsetX = 0;
       dragOffsetY = 0;
       touchDragSelecting = true;
@@ -652,16 +692,27 @@ bool ClipSelectionActivity::handleButtons(const uint8_t buttons) {
   return false;
 }
 
+// Whether the teardrop hangs to the left of the word's corner that it marks. One that does not fit
+// between the page's margins is mirrored, so its square corner still touches the word.
+bool ClipSelectionActivity::handleLeftOfCorner(const int index, const bool start) const {
+  const WordBox& word = words[index];
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int size = GUI.selectionHandleSize(renderer);
+  const int side = std::max(0, marginLeft - safe.x);
+  if (start != word.isRtl) return word.x - size >= safe.x + side;
+  return word.x + word.width + size > safe.x + safe.width - side;
+}
+
 Rect ClipSelectionActivity::handleRect(const int index, const bool start) const {
   const WordBox& word = words[index];
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   if (themedToolbar()) {
     // Figma: a 40 px teardrop whose square corner touches the word: the start handle above-left, the end
-    // handle below-right (mirrored for right-to-left text).
+    // handle below-right (mirrored for right-to-left text). See handleLeftOfCorner() for the page's sides.
     const int size = GUI.selectionHandleSize(renderer);
-    const bool left = start != word.isRtl;
     const int side = std::max(0, marginLeft - safe.x);
-    const int x = left ? word.x - size : word.x + word.width;
+    const int corner = start != word.isRtl ? word.x : word.x + word.width;
+    const int x = handleLeftOfCorner(index, start) ? corner - size : corner;
     const int y = word.y + textOffset() + (start ? -size : word.height);
     return Rect{std::clamp(x, safe.x + side, std::max(safe.x + side, safe.x + safe.width - side - size)),
                 std::clamp(y, safe.y, std::max(safe.y, safe.y + safe.height - size)), size, size};
@@ -714,7 +765,10 @@ bool ClipSelectionActivity::toolbarContains(const int x, const int y) const {
 bool ClipSelectionActivity::toolEnabled(const int index) const {
   if (!themedToolbar()) return true;
   // Look up needs a dictionary and one word; a definition only looks words up.
-  if (index == 0) return lookupAvailable && rangeStart >= 0 && rangeStart == selected;
+  if (index == 0) {
+    return lookupAvailable && rangeStart >= 0 &&
+           wordEnd(std::min(rangeStart, selected)) >= std::max(rangeStart, selected);
+  }
   return mode != Mode::DefinitionLookup;
 }
 
@@ -898,6 +952,7 @@ void ClipSelectionActivity::drawHighlight(const int first, const int last, const
 }
 
 void ClipSelectionActivity::drawToolbar() const {
+  if (OptionPopup::isHidden()) return;  // the control panel is up
   if (!themedToolbar() || wordCount == 0 || rangeStart < 0 || !mappedInput.hasTouch() || touchDragSelecting) return;
   const BaseTheme::SelectionTool tools[3] = {
       {tr(STR_LOOKUP), BaseTheme::SelectionIcon::Lookup, toolEnabled(0)},
@@ -916,12 +971,12 @@ void ClipSelectionActivity::drawSelection() const {
     // Flat highlight, no outline for the button cursor; handles once a range exists. The toolbar is drawn
     // by drawToolbar(), outside the page clip.
     drawHighlight(first, last, offsetX, offset);
-    if (rangeStart >= 0 && mappedInput.hasTouch()) {
+    if (rangeStart >= 0 && mappedInput.hasTouch() && !OptionPopup::isHidden()) {
       if (words[first].pageOffset == currentPageOffset) {
-        GUI.drawSelectionTeardrop(renderer, handleRect(first, true), true, !words[first].isRtl);
+        GUI.drawSelectionTeardrop(renderer, handleRect(first, true), true, handleLeftOfCorner(first, true));
       }
       if (words[last].pageOffset == currentPageOffset) {
-        GUI.drawSelectionTeardrop(renderer, handleRect(last, false), false, words[last].isRtl);
+        GUI.drawSelectionTeardrop(renderer, handleRect(last, false), false, handleLeftOfCorner(last, false));
       }
     }
     return;

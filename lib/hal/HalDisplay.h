@@ -6,9 +6,14 @@
 // Gray UI: screens that ask for it are drawn as a 16-level image, with
 // anti-aliased text, icons and corners, on panels that take
 // one. Compiled only where the board has one and the SDK provides the call.
-// The X4 Pro shows the same frames in its four tones (see displayGray4Frame).
+// Readers with fewer tones show the same frames in those (see displayGray4Frame).
+// To give one reader its dot patterns back, add -DCROSSPOINT_GRAY_UI=0 and
+// -DFREEINK_HELD_GRAY=0 to its environments in platformio.ini. The second frees the
+// 240 KB of PSRAM that the SDK keeps for the shown tones.
 #ifndef CROSSPOINT_GRAY_UI
-#if defined(FREEINK_HAS_GRAY16) && (FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_X4PRO)
+#if defined(FREEINK_HAS_GRAY16) &&                                                         \
+    (FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_STICKY || \
+     FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PAPERMONO)
 #define CROSSPOINT_GRAY_UI 1
 #else
 #define CROSSPOINT_GRAY_UI 0
@@ -29,16 +34,26 @@
 #define CROSSPOINT_GRAY_UI_FULL_TONE 0
 #endif
 
-// The panel shows four tones (white, light, dark, black), not 16 levels:
+// The panel shows four tones (white, light, dark, black; three on the Paper Mono, see
+// CROSSPOINT_GRAY_UI_ONE_GRAY), not 16 levels:
 // gray frames are rounded to them (displayGray4Frame) and Kaft's shades use
 // their four-tone values.
 #ifndef CROSSPOINT_GRAY_UI_4TONE
-#if CROSSPOINT_GRAY_UI && FREEINK_DEVICE_X4PRO
+#if CROSSPOINT_GRAY_UI && !FREEINK_DEVICE_METALIO_EINK4_PLUS
 #define CROSSPOINT_GRAY_UI_4TONE 1
 #else
 #define CROSSPOINT_GRAY_UI_4TONE 0
 #endif
 #endif
+
+// Four-tone readers that show gray frames with the overlay pass of a book page,
+// whose drivers drive only the pixels that change outside the reader. The EEGO A4
+// also has Direct, but that flashes the whole screen twice.
+#define CROSSPOINT_GRAY_UI_OVERLAY (CROSSPOINT_GRAY_UI_4TONE && (FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PAPERMONO))
+
+// The panel has one gray between black and white: light gray is shown in it, dark
+// gray in black.
+#define CROSSPOINT_GRAY_UI_ONE_GRAY (CROSSPOINT_GRAY_UI_4TONE && FREEINK_DEVICE_PAPERMONO)
 
 // Hi-res UI icons: a board with a UI scale draws an icon from artwork made at
 // twice its drawn size instead of enlarging the 1x icon. Compiled only for
@@ -74,6 +89,8 @@ class HalDisplay {
 
   // When checking stripUploads, pass the grayscale mode used for the planes.
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const;
+  // Percent of the panel these absolute planes would change, -1 = shown tones not known.
+  int grayChangePercent(const uint8_t* lsb, const uint8_t* msb) { return einkDisplay.grayChangePercent(lsb, msb); }
   // Controller of the driver chosen at boot (null if the driver does not say).
   const char* controllerName() const { return einkDisplay.getControllerName(); }
   // Part number of the panel the boot probe identified (null if unknown).
@@ -131,6 +148,8 @@ class HalDisplay {
   void displayBufferAsync(RefreshMode mode = RefreshMode::FAST_REFRESH);
   // Block until a pending deferred refresh completes (no-op when none is).
   void waitRefreshComplete();
+  // displayBufferAsync()'s frame is still being drawn.
+  bool refreshBusy() { return einkDisplay.refreshBusy(); }
   // True when displayBufferAsync() genuinely overlaps (panel driver defers);
   // false where it falls back to a blocking refresh.
   bool supportsAsyncRefresh() const;
@@ -139,6 +158,9 @@ class HalDisplay {
   // applied by the display driver while sending it to the panel.
   void setInverted(bool inverted);
   bool isInverted() const;
+  // While held, frames are already in the panel's polarity and grays work as in
+  // normal polarity (FreeInkDisplay::holdInversion). Around one frame only.
+  void holdInversion(bool hold);
 
   // Power management
   void deepSleep();
@@ -183,6 +205,8 @@ class HalDisplay {
   void cleanupGrayscaleBuffers(const uint8_t* bwBuffer);
   // The glass shows this frame; drivers that track it draw the next frame from it.
   void setGlassFrame(const uint8_t* bwBuffer);
+  // Draw the next frame from the glass frame without a resync pass (the sleep clock's wake).
+  void skipResync() { einkDisplay.skipInitialResync(); }
 
   void displayGrayBuffer(bool turnOffScreen = false);
 
@@ -202,6 +226,13 @@ class HalDisplay {
   bool displayGray16ImageAsync(const uint8_t* levels, bool fast) {
     return einkDisplay.displayGray16ImageAsync(levels, true, fast);
   }
+  // The next fast 16-level image does not reinforce pixels that stay black.
+  void holdInkNextFrame() { einkDisplay.holdInkNextFrame(); }
+  // The next fast 16-level image answers a key press: quick, where the panel can.
+  // slowPixelsLeft() then says whether it left edge pixels behind, which the
+  // same image shown again draws.
+  void quickNextFrame() { einkDisplay.quickNextFrame(); }
+  bool slowPixelsLeft() const { return einkDisplay.slowPixelsLeft(); }
 #endif
 #if CROSSPOINT_GRAY_UI
   // Three numbers per level (0 = white .. 15 = darkest) that say how the panel

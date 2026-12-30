@@ -42,8 +42,11 @@
 #include <utility>
 #include <vector>
 
+#include "BookSeriesStore.h"
+#include "BookTitleStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "HiddenBooksStore.h"
 #include "KOReaderCredentialStore.h"
 #include "LcpPassphraseStore.h"
 #include "MappedInputManager.h"
@@ -52,6 +55,7 @@
 #include "ReadStateStore.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "UiFontIds.h"
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
@@ -59,7 +63,6 @@
 #include "components/StatusLine.h"
 #include "components/UITheme.h"
 #include "components/icons/hiResIcons.h"
-#include "UiFontIds.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
 #include "platform/S31TlsMemory.h"
@@ -71,6 +74,7 @@
 #include "util/PluginEvents.h"
 #include "util/ScreenInsets.h"
 #include "util/ScreenshotUtil.h"
+#include "util/SleepClock.h"
 #include "util/SlideSwitch.h"
 #include "util/TaskWatchdog.h"
 #include "util/Timezones.h"
@@ -161,9 +165,11 @@ constexpr uint32_t SILENT_REBOOT_TARGET_READER = 1;
 constexpr uint32_t SILENT_REBOOT_TARGET_SETTINGS = 2;
 constexpr uint32_t SILENT_REBOOT_TARGET_JOIN_NETWORK = 3;
 constexpr uint32_t SILENT_REBOOT_TARGET_SETTINGS_LIST = 4;
-constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_SETTINGS_LIST;
+constexpr uint32_t SILENT_REBOOT_TARGET_CLOCK = 5;
+constexpr uint32_t SILENT_REBOOT_TARGET_MAX = SILENT_REBOOT_TARGET_CLOCK;
 constexpr uint32_t SILENT_REBOOT_LIGHT_ON = 1U << 0;
 constexpr uint32_t SILENT_REBOOT_SUPPRESS_POWER = 1U << 1;
+constexpr uint32_t SILENT_REBOOT_NETWORK_SAVED = 1U << 2;
 
 // How the device is coming back to life, resolved once at boot. Both resume
 // flows suppress the splash and leave the panel holding its pre-boot frame; a
@@ -196,13 +202,13 @@ static void idleDisplayWhileAwake() {
 
 // A silent restart is internal maintenance, so the light must come back exactly
 // as the user left it. SETTINGS.frontlightOn is the saved preference and
-// legitimately diverges from the live state (a wake with Restore Light on Wake
-// off leaves the light off while the saved "was on" preference is kept), so
+// can differ from the live state, so
 // carry the live state across the reboot instead of re-deriving it from
 // settings. Cleared with the magic in setup().
-static void armSilentReboot(const uint32_t target) {
+static void armSilentReboot(const uint32_t target, const uint32_t extraPayload = 0) {
   silentRebootTarget = target;
-  silentRebootPayload = Frontlight.isOn() ? SILENT_REBOOT_LIGHT_ON : 0;
+  silentRebootPayload = extraPayload;
+  if (Frontlight.isOn()) silentRebootPayload |= SILENT_REBOOT_LIGHT_ON;
   if (mappedInputManager.suppressPowerAfterRestart()) silentRebootPayload |= SILENT_REBOOT_SUPPRESS_POWER;
   silentRebootMagic = SILENT_REBOOT_MAGIC;
 }
@@ -216,9 +222,9 @@ static void showRestartNote() {
 
 // Returns instead of rebooting when sleep supersedes the reboot; callers keep
 // running in that case.
-static void silentRestartTo(const uint32_t target, const char* targetName) {
+static void silentRestartTo(const uint32_t target, const char* targetName, const uint32_t extraPayload = 0) {
   if (deepSleepInProgress) return;  // sleeping supersedes the heap-defrag reboot
-  armSilentReboot(target);
+  armSilentReboot(target, extraPayload);
   LOG_DBG("MAIN", "Silent restart (target=%s)", targetName);
   // E-ink retains the previous frame until the target's first paint lands
   // (~2-3s). Without an overlay, users don't see the reboot and fire input
@@ -234,9 +240,13 @@ void silentRestart() { silentRestartTo(SILENT_REBOOT_TARGET_HOME, "home"); }
 
 void silentRestartToReader() { silentRestartTo(SILENT_REBOOT_TARGET_READER, "reader"); }
 
-void silentRestartToSettings() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings"); }
+void silentRestartToSettings(const bool networkSaved) {
+  silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS, "settings", networkSaved ? SILENT_REBOOT_NETWORK_SAVED : 0);
+}
 
 void silentRestartToSettingsList() { silentRestartTo(SILENT_REBOOT_TARGET_SETTINGS_LIST, "settings-list"); }
+
+void silentRestartToClockSettings() { silentRestartTo(SILENT_REBOOT_TARGET_CLOCK, "clock"); }
 
 void silentRestartToJoinNetwork() {
   if (deepSleepInProgress) return;
@@ -615,7 +625,7 @@ static bool holdSleepWhileUsbPowered() {
 bool deviceSleepRequested = false;
 
 // Enter deep sleep mode
-void enterDeepSleep(bool fromTimeout = false) {
+void enterDeepSleep() {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -634,17 +644,14 @@ void enterDeepSleep(bool fromTimeout = false) {
   sleepJoinFailed = false;
   queueSleepPluginEvents();
 
-  const bool isQuickResumeSleep =
-      SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
-      (fromTimeout &&
-       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
+  const bool isQuickResumeSleep = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME;
   // Every sleep mode leaves a complete retained frame on the e-ink panel. Keep
   // it visible until the first useful reader or home paint replaces it.
   APP_STATE.showBootScreen = false;
 
   APP_STATE.saveToFile();
 
-  const bool canSaveSleepFrame = activityManager.goToSleep(fromTimeout);
+  const bool canSaveSleepFrame = activityManager.goToSleep();
 
   if (canSaveSleepFrame && isQuickResumeSleep) {
     saveSleepFrameBuffer();
@@ -673,6 +680,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   display.deepSleep();
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
+  sleepclock::armWake();
 
   powerManager.startDeepSleep(gpio, wakeOnHeldButton);
 }
@@ -692,6 +700,7 @@ void setupDisplayAndFonts(bool seamless = false) {
 #endif
 
   display.begin(seamless);
+  if (seamless) renderer.skipFirstClean();
   {
     uint8_t levels[4];
     display.imageGrayLevels(levels);
@@ -762,13 +771,16 @@ void useHomeServerOnFirstBoot() {
 
 void setup() {
   BoardConfig::holdPowerRails();
+  // The sleep clock's minute wake redraws the time and sleeps again before the rest of setup.
+  sleepclock::wakeIfDue();
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  // A deep-sleep wake is the power-off fallback (the Plus's only deep sleep),
-  // woken by the expander's INT, which any key or the accelerometer can pull.
+  // A deep-sleep wake is the sleep clock's or the power-off fallback's, woken by
+  // the expander's INT, which any key or the accelerometer can pull.
   // Unless the power key is held, sleep again now: before the rest of setup, so
   // a short press is still down, and without repeating the power-off pulses.
   if (BoardConfig::isMetalioEInk4Plus() && esp_reset_reason() == ESP_RST_DEEPSLEEP &&
       !freeink::metalioplus::powerKeyHeld()) {
+    sleepclock::resleepIfActive();
     powerManager.sleepOnExpanderKey();
   }
 #endif
@@ -797,6 +809,7 @@ void setup() {
       (isSilentReboot && silentRebootTarget <= SILENT_REBOOT_TARGET_MAX) ? silentRebootTarget : 0;
   const bool silentRebootLightOn = isSilentReboot && (silentRebootPayload & SILENT_REBOOT_LIGHT_ON) != 0;
   const bool suppressRestartPower = isSilentReboot && (silentRebootPayload & SILENT_REBOOT_SUPPRESS_POWER) != 0;
+  const bool networkSaved = isSilentReboot && (silentRebootPayload & SILENT_REBOOT_NETWORK_SAVED) != 0;
   silentRebootMagic = 0;
   silentRebootTarget = 0;
   silentRebootPayload = 0;
@@ -888,6 +901,9 @@ void setup() {
   timezones::applyToClock();
   RECENT_BOOKS.loadFromFile();
   READ_STATE.loadFromFile();
+  HIDDEN_BOOKS.loadFromFile();
+  BOOK_SERIES.loadFromFile();
+  BOOK_TITLES.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
@@ -924,6 +940,7 @@ void setup() {
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held for %lu ms, sleeping", WAKE_HOLD_MS);
         Storage.prepareForDeepSleep();
+        sleepclock::armWake();
         powerManager.startDeepSleep(gpio);
       }
       break;
@@ -954,16 +971,16 @@ void setup() {
       break;
   }
 
+  // Accepted: whatever the sleep screen showed, the sleep clock stops here.
+  sleepclock::stop();
+
   // Restore the light only after accepting the wake, so rejected wakes stay dark.
-  // Brightness and warmth are always restored. A normal wake starts with the
-  // light off unless Restore Light on Wake is enabled; silent maintenance
-  // reboots replay the live state captured at restart, so they neither go dark
-  // nor light up against the user's wake preference. A slide switch bound to
+  // A normal wake restores the light as it was before sleep; silent maintenance
+  // reboots replay the live state captured at restart. A slide switch bound to
   // the light decides it from its position instead.
-  const bool restoreLightOn = isSilentReboot ? silentRebootLightOn
-                              : slideSwitchOwnsLight()
-                                  ? gpio.isToggleSwitchOn()
-                                  : (SETTINGS.frontlightOn != 0 && SETTINGS.frontlightRestoreOnWake != 0);
+  const bool restoreLightOn = isSilentReboot           ? silentRebootLightOn
+                              : slideSwitchOwnsLight() ? gpio.isToggleSwitchOn()
+                                                       : SETTINGS.frontlightOn != 0;
   // Auto warmth starts the light at the scheduled warmth, so a wake shows no jump.
   Frontlight.begin(SETTINGS.frontlightBrightness, autowarmth::bootWarmth(SETTINGS.frontlightWarmth), restoreLightOn);
   // No light to toggle: drop the action so single clicks do not wait for a double click.
@@ -980,7 +997,8 @@ void setup() {
   // Resolve the single boot-presentation decision. Skipping the splash also
   // skips the panel-clearing pass and the X3 initial-full-sync arming (see
   // HalDisplay::begin), so the first paint is FAST_REFRESH (~500ms) over the
-  // retained frame and input dispatches against a visible UI.
+  // retained frame and input dispatches against a visible UI. The X4 Pro keeps
+  // no record of the sleep screen, so there only a silent reboot does this.
   // Only a verified deep-sleep wake may use the one-shot persisted flag.
   // Otherwise a stale flag could suppress the splash on a cold boot.
   const BootResume resume = isSilentReboot         ? BootResume::Silent
@@ -989,7 +1007,8 @@ void setup() {
   bool allowFastInitialReaderRefresh = false;
   bool cleanInitialHome = false;
 
-  setupDisplayAndFonts(resume != BootResume::Splash);
+  setupDisplayAndFonts(resume == BootResume::Silent ||
+                       (resume == BootResume::SplashlessWake && !BoardConfig::isX4Pro()));
 
   switch (resume) {
     case BootResume::Silent:
@@ -1010,7 +1029,9 @@ void setup() {
           allowFastInitialReaderRefresh = true;
         } else {
           // The sleep image is still on the glass; drivers that track the
-          // glass draw the first frame from it instead of from white.
+          // glass draw the first frame from it instead of from white. Quick
+          // Resume leaves it in night polarity.
+          display.setInverted(SETTINGS.screenInverted != 0);
           display.setGlassFrame(display.getFrameBuffer());
         }
       } else {
@@ -1049,9 +1070,12 @@ void setup() {
     activityManager.goToJoinNetwork();
   } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_SETTINGS) {
     // Back out of the WiFi rows and the user is where they left off, not on Home.
-    activityManager.goToSettings(SettingsSection::Network);
+    if (networkSaved) statusline::set(tr(STR_STATUS_NETWORK_SAVED), statusline::Tone::Note, statusline::NOTE_MS);
+    activityManager.goToSettings();
   } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_SETTINGS_LIST) {
     activityManager.goToSettings();
+  } else if (resume == BootResume::Silent && snapshotTarget == SILENT_REBOOT_TARGET_CLOCK) {
+    activityManager.goToClockSettings();
   } else if (resume == BootResume::Silent) {
     // target == home (or reader with no open book): land on home — don't fall
     // through to the sleep-wake "resume reader" logic, which fires on stale
@@ -1154,6 +1178,14 @@ void loop() {
   }
 
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
+
+#ifndef SIMULATOR  // its HalClock has no setUtc
+  // Every Wi-Fi join asks for the time (trustedtime::startSync): correct the RTC with the answer.
+  if (trustedtime::takeSynced() && halClock.setUtc(time(nullptr)) && !SETTINGS.clockHasBeenSynced) {
+    SETTINGS.clockHasBeenSynced = 1;
+    SETTINGS.saveToFile();
+  }
+#endif
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
   if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
@@ -1367,11 +1399,11 @@ void loop() {
 #else
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
 #endif
-  autowarmth::tick();  // about once a minute
+  if (autowarmth::tick()) activityManager.requestUpdate();  // about once a minute
 
   if (sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
-    enterDeepSleep(true);
+    enterDeepSleep();
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
     return;
   }
@@ -1425,15 +1457,9 @@ void loop() {
 
   // Refresh the battery icon when USB is plugged or unplugged.
   // Placed after sleep guards so we never queue a render that won't be processed.
-  // Not while reading: there a repaint is a full page re-render (visible
-  // flash, the AA pass re-running, and a frontlight dip under the refresh
-  // load); the reader's status bar picks the charging state up on the next
-  // page turn instead.
-  if (gpio.wasUsbStateChanged() && !activityManager.isReaderActivity()) {
-    activityManager.requestUpdate();
-  }
+  if (gpio.wasUsbStateChanged()) activityManager.usbStateChanged();
   // A status line note ran out: redraw so the clock comes back. The reader drops its notes with the
-  // next page turn instead, for the reason above.
+  // next page turn instead: there a repaint renders the whole page again.
   if (statusline::expiredSinceDrawn() && !activityManager.isReaderActivity()) {
     activityManager.requestUpdate();
   }

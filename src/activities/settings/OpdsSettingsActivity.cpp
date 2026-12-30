@@ -92,10 +92,10 @@ bool OpdsSettingsActivity::saveServer() {
     }
   }
 
-  if (!success) {
-    statusline::set(tr(STR_ERROR_GENERAL_FAILURE), statusline::Tone::Note, statusline::NOTE_MS);
-    requestUpdate();
-  }
+  // There is no Save button, so say it. The message shows in the clock's place.
+  statusline::set(success ? tr(STR_STATUS_SERVER_SAVED) : tr(STR_ERROR_GENERAL_FAILURE), statusline::Tone::Note,
+                  statusline::NOTE_MS);
+  requestUpdate();
 
   return success;
 }
@@ -141,7 +141,7 @@ void OpdsSettingsActivity::handleSelection(const int selected) {
       }
     };
     startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_USERNAME),
-                                                                   editServer.username, 63, InputType::Text),
+                                                                   editServer.username, 63, InputType::Credential),
                            handler);
   } else if (selected == 3) {
     // Password
@@ -154,7 +154,7 @@ void OpdsSettingsActivity::handleSelection(const int selected) {
       }
     };
     startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_PASSWORD),
-                                                                   editServer.password, 63, InputType::Text),
+                                                                   editServer.password, 63, InputType::Credential),
                            handler);
   } else if (selected == CUSTOM_HEADER_1_INDEX || selected == CUSTOM_HEADER_2_INDEX) {
     // Custom Header 1 or 2 - single "Name: Value" line, parsed on save.
@@ -169,9 +169,9 @@ void OpdsSettingsActivity::handleSelection(const int selected) {
         requestUpdate();
       }
     };
-    startActivityForResult(
-        std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(label), prefill, 160, InputType::Text),
-        handler);
+    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(label), prefill, 160,
+                                                                   InputType::Credential),
+                           handler);
   } else if (selected == BASE_ITEMS && !isNewServer) {
     // Delete flow is only available for existing servers, and asks first, as other deletes do.
     auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_SERVER),
@@ -224,7 +224,7 @@ void OpdsSettingsActivity::buildScreen(UiScreen& screen) {
   // Kaft rows sit flush under the header, so the Calibre hint is the URL row's description.
   if (GUI.hasRowList()) fieldRowItems[1].subtitle = tr(STR_CALIBRE_URL_HINT);
   fieldRowItems[2].value = editServer.username.empty() ? tr(STR_NOT_SET) : editServer.username.c_str();
-  fieldRowItems[3].value = editServer.password.empty() ? tr(STR_NOT_SET) : "******";
+  fieldRowItems[3].value = editServer.password.empty() ? tr(STR_NOT_SET) : "••••••";
   for (size_t i = 0; i < OpdsServer::MAX_CUSTOM_HEADERS; i++) {
     headerDisplayBuf[i] = formatHttpHeaderLine(editServer.customHeaders[i], true);
     fieldRowItems[CUSTOM_HEADER_1_INDEX + i].value =
@@ -256,9 +256,10 @@ void OpdsSettingsActivity::buildScreen(UiScreen& screen) {
 }
 
 const char* OpdsSettingsActivity::headerTitle() const {
-  // Reuse STR_OPDS_BROWSER as the "edit existing server" title.
-  // New server creation uses STR_ADD_SERVER.
-  return isNewServer ? tr(STR_ADD_SERVER) : tr(STR_OPDS_BROWSER);
+  if (isNewServer) return tr(STR_ADD_SERVER);
+  // The same name as in the list of servers.
+  if (!editServer.name.empty()) return editServer.name.c_str();
+  return editServer.url.empty() ? tr(STR_OPDS_BROWSER) : editServer.url.c_str();
 }
 
 void OpdsSettingsActivity::drawFooter() {

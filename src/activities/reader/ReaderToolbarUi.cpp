@@ -26,7 +26,7 @@ constexpr int HEADER_BUTTON = 40;
 constexpr int HEADER_ICON = 24;
 constexpr int PAD = 16;
 constexpr int GAP = 8;
-constexpr int BUTTON_H = 48;
+constexpr int BUTTON_H = 40;     // Figma 244:15238
 constexpr int SEGMENT_PAD = 16;  // segmented control block: 16 all round (Figma 261:55399); a divider below in a full-screen list
 constexpr int SEGMENT_H = 40;
 constexpr int SEGMENT_GAP = 2;
@@ -185,11 +185,11 @@ int ReaderToolbarUi::segmentBlockHeight(const GfxRenderer& r, const bool fullScr
 }
 
 int ReaderToolbarUi::rowHeight(const GfxRenderer& r, const Item& it) {
+  if (it.kind == Kind::Button) return px(r, GAP * 2) + px(r, BUTTON_H) + px(r, PAD);
   if (!it.detail || !*it.detail) return kaftReaderRowHeight(r);
   int t = 0, rt = 0, b = 0, l = 0;
   r.getOrientedViewableTRBL(&t, &rt, &b, &l);
-  return kaftReaderDetailRowHeight(r, it.detail, r.getScreenWidth() - l - rt, it.kind == Kind::Toggle,
-                                   it.child || it.kind == Kind::Radio);
+  return kaftReaderDetailRowHeight(r, it.detail, r.getScreenWidth() - l - rt, it.child || it.kind == Kind::Radio);
 }
 
 // One pass sets every rect relative to the sheet top, the dock then fixes the
@@ -269,10 +269,10 @@ void ReaderToolbarUi::buildSheet(UiScreen& screen) {
         const int h = rowHeight(r, it);
         it.rect = box(l, y, rowW, h);
         const bool more = (i + 1 < sheet_.count) && isRowKind(sheet_.items[i + 1].kind);
-        // A run followed by a full-width button, the pager or a segment block keeps its last divider.
+        // The last row has a divider only above something else: a full-width button, the pager or a segment block.
         const bool beforeButton = (i + 1 < sheet_.count) && sheet_.items[i + 1].kind == Kind::Button;
-        const bool beforePager = !compactPager && (i + 1 < sheet_.count) && sheet_.items[i + 1].kind == Kind::Pager;
         const bool beforeSegment = (i + 1 < sheet_.count) && sheet_.items[i + 1].kind == Kind::Segment;
+        const bool beforePager = !compactPager && (i + 1 < sheet_.count) && sheet_.items[i + 1].kind == Kind::Pager;
         it.divider = more || beforeButton || beforePager || beforeSegment;
         // Rows run flush to whatever follows and to the sheet foot (the last row
         // carries its own 16 px padding); only a full-width button gets 16 above it.
@@ -302,9 +302,10 @@ void ReaderToolbarUi::buildSheet(UiScreen& screen) {
         // The block carries its own padding and divider, so it runs flush to the sheet
         // foot; only a full-width button (Go to %'s Confirm) gets 16 above it.
         it.rect = box(l, y, rowW, kaftReaderSliderHeight(r));
-        it.divider = true;
         y += kaftReaderSliderHeight(r);
         const bool beforeButton = (i + 1 < sheet_.count) && sheet_.items[i + 1].kind == Kind::Button;
+        // No divider under the last one, as with rows.
+        it.divider = (i + 1 < sheet_.count) && !(compactPager && sheet_.items[i + 1].kind == Kind::Pager);
         trailing = beforeButton ? gap * 2 : 0;
         y += trailing;
         endPad = 0;
@@ -337,7 +338,7 @@ void ReaderToolbarUi::buildSheet(UiScreen& screen) {
           y += segPad + px(r, SEGMENT_H);
           trailing = 0;
           endPad = segPad;
-          // In a list the block closes with its bottom padding and a divider.
+          // In a list the block closes with its bottom padding and, unless it is last, a divider.
           if (full) {
             y += segPad + line;
             endPad = 0;
@@ -370,6 +371,20 @@ void ReaderToolbarUi::buildSheet(UiScreen& screen) {
   const ::Rect dock =
       full ? ::Rect(0, 0, W, std::max(0, r.getScreenHeight() - sheet_.bottomReserve)) : UITheme::getBottomDock(r, total);
   const int sheetTop = dock.y;
+  if (full) {
+    // Go to %: the keypad stands on the screen's foot, the field in the middle of what is left.
+    int fieldBottom = dock.height;
+    for (int i = sheet_.count - 1; i >= 0; --i) {
+      Item& it = sheet_.items[i];
+      if (it.kind == Kind::Keypad) {
+        it.rect.y = static_cast<int16_t>(dock.height - bottomInset - it.rect.height);
+        fieldBottom = it.rect.y;
+      } else if (it.kind == Kind::NumberField) {
+        const int top = subY + subH;
+        it.rect.y = static_cast<int16_t>(top + (fieldBottom - top - it.rect.height) / 2);
+      }
+    }
+  }
 
   // Header band.
   // At HEADER_STATUS_TOP below the bezel offset, where every other Kaft screen has it.
@@ -476,7 +491,9 @@ void ReaderToolbarUi::buildSheet(UiScreen& screen) {
         const bool first = i == 0 || sheet_.items[i - 1].kind != Kind::Segment;
         const bool last = i + 1 >= sheet_.count || sheet_.items[i + 1].kind != Kind::Segment;
         kaftReaderSegment(r, rc, it.label.c_str(), it.on, first, last, it.icon);
-        if (full && last) kaftReaderRule(r, ::Rect(l, rc.y + rc.height + px(r, SEGMENT_PAD), rowW, line));
+        if (full && last && i + 1 < sheet_.count) {
+          kaftReaderRule(r, ::Rect(l, rc.y + rc.height + px(r, SEGMENT_PAD), rowW, line));
+        }
         break;
       }
       case Kind::NumberField:

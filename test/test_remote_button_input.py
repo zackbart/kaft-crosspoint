@@ -43,6 +43,7 @@ struct HalGPIO {
   bool isPressed(uint8_t b) const { return b == button && held; }
   bool isPowerButtonPhysicallyPressed() const { return physicalPowerHeld; }
   bool hasTouch() const { return true; }
+  bool wasTouchDown(float&, float&) const { return false; }
   unsigned long getHeldTime() const { return 900; }
   unsigned long getPowerButtonHeldTime() const { return powerHeldMs; }
   bool wasCapacitivePagePressed() const { return false; }
@@ -68,6 +69,7 @@ namespace BoardConfig {
   bool isPaperMono() { return paperMono; }
   bool isMetalioEInk4Plus() { return false; }
 }
+namespace focusvis { void setShown(bool) {} }
 unsigned long clockMs = 1000;
 unsigned long millis() { return clockMs; }
 constexpr unsigned long TOUCH_HELD_OVERRIDE_WINDOW_MS = 250;
@@ -79,6 +81,7 @@ struct CrossPointSettings {
   static bool hasPowerDoubleClick() {
     return BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmPowerHold;
   }
+  static uint16_t getPowerButtonHoldDuration() { return 400; }
   uint16_t getPowerButtonDuration() const { return shortPwrBtn == SLEEP ? 10 : 400; }
   int vibration = VIBRATION_OFF, hapticIntensity = 0;
   int homeButtonTapAction = 0, homeButtonDoubleTapAction = 0, homeButtonLongPressAction = 0;
@@ -93,7 +96,7 @@ bool MappedInputManager::mapButton(Button b, bool (HalGPIO::*fn)(uint8_t) const)
 }
 bool MappedInputManager::wasBottomEdgeUpSwipe() const { return false; }
 bool MappedInputManager::wasBackGesture() const { return false; }
-MappedInputManager::SwipeDir MappedInputManager::wasSwipe(int*, int*) const { return SwipeDir::None; }
+MappedInputManager::SwipeDir MappedInputManager::wasSwipe(int*, int*, int*) const { return SwipeDir::None; }
 """ + "\n".join(methods) + r"""
 int main() {
   HalGPIO gpio;
@@ -446,7 +449,7 @@ release_guard = main_source.split("  if (mappedInputManager.wasPowerReleaseConsu
 sleep_dispatch = main_source.split("  const bool awaitingClickWindow =", 1)[1].split(
     "#if FREEINK_DEVICE_PAPERMONO", 1)[0]
 dispatch_harness = r"""
-bool slept = false, forwardedRelease = false;
+bool slept = false, forwardedRelease = false, deviceSleepRequested = false;
 void enterDeepSleep() { slept = true; }
 #define LOG_DBG(...) ((void)0)
 void dispatchSleep(MappedInputManager& mappedInputManager, HalGPIO& gpio,

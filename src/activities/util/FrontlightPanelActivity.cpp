@@ -23,6 +23,7 @@
 #include "components/icons/listIcons.h"
 #include "components/icons/readerToolbarIcons.h"
 #include "util/AutoWarmth.h"
+#include "util/LightSteps.h"
 #include "util/SlideSwitch.h"
 
 namespace fui = freeink::ui;
@@ -52,19 +53,13 @@ constexpr int16_t kGrabberHeight = 5;     // fui::SheetProps default, mirrored h
 constexpr int16_t kSliderRowHeight = 56;  // the pill itself (finger-sized)
 constexpr int16_t kQuickControlSize = kSliderRowHeight;
 constexpr int16_t kQuickIconSize = 32;
-// One percent per press, on the -/+ buttons and on the physical Left/Right keys
-// alike (both repeat while held), so a level can be set exactly.
-constexpr int BRIGHTNESS_STEP = 1;
-// The dimmest setting is 1%, not 0: turning the light off is what the lamp
-// button next to the slider is for, so a 0% "on" level would only be a second,
-// worse way to reach the same place.
-constexpr uint8_t MIN_BRIGHTNESS = 1;
+// One step of util/LightSteps.h per press, on the -/+ buttons and on the physical
+// Left/Right keys alike (both repeat while held). The sign is the direction.
+constexpr int LIGHT_STEP = 1;
 
-uint8_t percentFromPermille(const int16_t permille) {
-  int value = (static_cast<int>(permille) * 100 + 500) / 1000;
-  if (value < 0) value = 0;
-  if (value > 100) value = 100;
-  return static_cast<uint8_t>(value);
+uint8_t warmthFromPermille(const int16_t permille) {
+  constexpr int steps = 100 / lightsteps::WARMTH_STEP;
+  return static_cast<uint8_t>(std::clamp((permille * steps + 500) / 1000, 0, steps) * lightsteps::WARMTH_STEP);
 }
 }  // namespace
 
@@ -74,10 +69,9 @@ FrontlightPanelActivity::FrontlightPanelActivity(GfxRenderer& renderer, MappedIn
 void FrontlightPanelActivity::onEnter() {
   Activity::onEnter();
 
-  // A stored 0% predates the 1% floor (or came from the web settings): show it
-  // as the floor rather than a level the slider can no longer produce. onExit
-  // persists that, which is the intent — 0 is not a brightness any more.
-  brightness = std::max(MIN_BRIGHTNESS, Frontlight.brightness());
+  // 0% is the light off, so a stored 0% (from the web settings) becomes the dimmest level, also when saved on exit.
+  brightness = std::max(lightsteps::MIN_LIT, Frontlight.brightness());
+  if (Frontlight.brightness() != brightness) Frontlight.setBrightness(brightness);
   warmth = Frontlight.warmth();
   enterWarmth = warmth;
   if (warmth > 0) warmRestore = warmth;
@@ -127,24 +121,52 @@ void FrontlightPanelActivity::onExit() {
   Activity::onExit();
 }
 
+// X4 Pro: a slider redraws only when its value moves. A tap sends the same
+// value on press and release, and each extra frame there is slow.
+constexpr bool kSliderRedrawOnChange = CROSSPOINT_GRAY_UI_4TONE;
+
 void FrontlightPanelActivity::onBrightnessEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<FrontlightPanelActivity*>(user);
   if (event.dragPermille < 0) return;
-  self->brightness = std::max(MIN_BRIGHTNESS, percentFromPermille(event.dragPermille));
-  Frontlight.setBrightness(self->brightness);
-  if (!self->lightOn && !slideSwitchOwnsLight()) {
-    self->lightOn = true;
-    self->lightOnChanged = true;
-    Frontlight.setOn(true);
+  if (!self->draggingSlider) self->restoreBrightness = self->brightness;
+  const bool changed = self->applyBrightness(lightsteps::brightnessAt(event.dragPermille), self->restoreBrightness);
+  if (kSliderRedrawOnChange && changed) self->requestUpdate();
+}
+
+// What the slider shows: 0% while the light is off, unless a slide switch turns it on and off.
+uint8_t FrontlightPanelActivity::shownBrightness() const {
+  return Frontlight.isOn() || slideSwitchOwnsLight() ? brightness : 0;
+}
+
+// 0% turns the light off and keeps `restore` for when it comes back on. Returns whether anything changed.
+bool FrontlightPanelActivity::applyBrightness(uint8_t next, const uint8_t restore) {
+  const bool switchOwned = slideSwitchOwnsLight();
+  if (switchOwned) next = std::max(lightsteps::MIN_LIT, next);
+  if (next == shownBrightness()) return false;
+  brightness = next > 0 ? next : restore;
+  if (switchOwned) {
+    Frontlight.setBrightness(brightness);
+    return true;
   }
+  // The live state, not lightOn: a button may have toggled the light since the panel opened.
+  if (Frontlight.isOn() != (next > 0)) lightOnChanged = true;
+  lightOn = next > 0;
+  // Off first: a light going out doesn't jump to the level it keeps.
+  if (!lightOn) Frontlight.setOn(false);
+  Frontlight.setBrightness(brightness);
+  if (lightOn) Frontlight.setOn(true);
+  return true;
 }
 
 void FrontlightPanelActivity::onWarmthEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<FrontlightPanelActivity*>(user);
   if (event.dragPermille < 0) return;
-  self->warmth = percentFromPermille(event.dragPermille);
+  const uint8_t next = warmthFromPermille(event.dragPermille);
+  if (kSliderRedrawOnChange && next == self->warmth) return;
+  self->warmth = next;
   if (self->warmth > 0) warmRestore = self->warmth;
   Frontlight.setWarmth(self->warmth);
+  if (kSliderRedrawOnChange) self->requestUpdate();
 }
 
 void FrontlightPanelActivity::onToggleEvent(const fui::ActionEvent&, void* user) {
@@ -224,27 +246,14 @@ void FrontlightPanelActivity::runTile(const int idx) {
 }
 
 void FrontlightPanelActivity::adjustBrightness(const int delta) {
-  int next = static_cast<int>(brightness) + delta;
-  if (next < MIN_BRIGHTNESS) next = MIN_BRIGHTNESS;
-  if (next > 100) next = 100;
-  if (next == brightness) return;
-  brightness = static_cast<uint8_t>(next);
-  Frontlight.setBrightness(brightness);
-  if (!lightOn && !slideSwitchOwnsLight()) {
-    lightOn = true;
-    lightOnChanged = true;
-    Frontlight.setOn(true);
-  }
-  requestUpdate();
+  if (applyBrightness(lightsteps::nextBrightness(shownBrightness(), delta > 0), brightness)) requestUpdate();
 }
 
 void FrontlightPanelActivity::adjustWarmth(const int delta) {
   if (GUI.hasControlCenter() && warmthFollowsSchedule()) return;
-  int next = static_cast<int>(warmth) + delta;
-  if (next < 0) next = 0;
-  if (next > 100) next = 100;
+  const uint8_t next = lightsteps::nextWarmth(warmth, delta > 0);
   if (next == warmth) return;
-  warmth = static_cast<uint8_t>(next);
+  warmth = next;
   if (warmth > 0) warmRestore = warmth;
   Frontlight.setWarmth(warmth);
   requestUpdate();
@@ -288,6 +297,8 @@ void FrontlightPanelActivity::openAutoWarmthSettings() {
 }
 
 bool FrontlightPanelActivity::handleHomeGesture() {
+  // The Home key only closes the panel; the swipe goes home from any screen under it.
+  if (mappedInput.wasHomeSwipe() && !activityManager.resetHomeBelow()) return false;
   close();
   return true;
 }
@@ -295,7 +306,8 @@ bool FrontlightPanelActivity::handleHomeGesture() {
 void FrontlightPanelActivity::loop() {
   const auto touch = routeTouch(mappedInput, false, /*routeHeld=*/true);
   if (touch.routed) {
-    if (app.invalidated()) requestUpdate();
+    // With kSliderRedrawOnChange, slider handlers request their own redraw.
+    if (app.invalidated() && (!kSliderRedrawOnChange || touch.event.dragPermille < 0)) requestUpdate();
     if (touch) {
       if (touch.event.dragPermille >= 0) draggingSlider = true;
       return;
@@ -320,9 +332,10 @@ void FrontlightPanelActivity::loop() {
     if (!touch.snap.touchHeld) {
       draggingSlider = false;
       // Kaft stays on the fast path: a gray frame already clears each changed
-      // pixel, and the clean pass flashes the whole screen black.
+      // pixel, and the clean pass flashes the whole screen black. On the X4
+      // Pro the drag already drew the final value, so Kaft has nothing to redraw.
       cleanRefreshPending = !UITheme::getInstance().isKaft();
-      requestUpdate();
+      if (cleanRefreshPending || !kSliderRedrawOnChange) requestUpdate();
     }
     return;
   }
@@ -337,10 +350,8 @@ void FrontlightPanelActivity::loop() {
     return;
   }
 
-  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left},
-                                       [this] { adjustBrightness(-BRIGHTNESS_STEP); });
-  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right},
-                                       [this] { adjustBrightness(BRIGHTNESS_STEP); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { adjustBrightness(-LIGHT_STEP); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { adjustBrightness(LIGHT_STEP); });
 }
 
 int FrontlightPanelActivity::computePanelBottom() const {
@@ -386,12 +397,13 @@ void FrontlightPanelActivity::addSliderRow(UiScreen& screen, const char* label, 
   // constructed defaults, which already match the panel's card language.
   rowProps.label = label;
   rowProps.value = pct;
-  rowProps.sliderValue = value;
+  // Brightness steps are uneven, so its thumb sits at the step, where a drag would pick it.
+  rowProps.sliderValue = sliderAction == ACTION_BRIGHTNESS ? lightsteps::brightnessPermille(value) / 10 : value;
   rowProps.sliderAction = sliderAction;
   rowProps.decrement = stepAction;
   rowProps.increment = stepAction;
-  rowProps.decrementValue = -BRIGHTNESS_STEP;
-  rowProps.incrementValue = BRIGHTNESS_STEP;
+  rowProps.decrementValue = -LIGHT_STEP;
+  rowProps.incrementValue = LIGHT_STEP;
   if (showToggle) {
     // Lamp on/off after the +: the sliders set the level, this kills the light
     // outright. Filled glyph = on, outline = off.
@@ -438,7 +450,7 @@ void FrontlightPanelActivity::buildThemedPanel(UiScreen& screen) {
   const int sliders[2] = {ACTION_BRIGHTNESS, ACTION_WARMTH};
   const int toggles[2] = {ACTION_TOGGLE, ACTION_WARMTH_TOGGLE};
   BaseTheme::ControlCenterState state;
-  state.percent[0] = brightness;
+  state.percent[0] = shownBrightness();
   state.percent[1] = warmth;
   state.toggleOn[0] = lightOn;
   state.toggleOn[1] = warmth > 0;
@@ -454,8 +466,8 @@ void FrontlightPanelActivity::buildThemedPanel(UiScreen& screen) {
       continue;
     }
     frame.hit(fr(ccLayout.track[i]), static_cast<fui::ActionId>(sliders[i]), 0, kTouch | fui::InputDrag);
-    frame.hit(fr(ccLayout.minus[i]), static_cast<fui::ActionId>(steps[i]), -BRIGHTNESS_STEP, kTouch);
-    frame.hit(fr(ccLayout.plus[i]), static_cast<fui::ActionId>(steps[i]), BRIGHTNESS_STEP, kTouch);
+    frame.hit(fr(ccLayout.minus[i]), static_cast<fui::ActionId>(steps[i]), -LIGHT_STEP, kTouch);
+    frame.hit(fr(ccLayout.plus[i]), static_cast<fui::ActionId>(steps[i]), LIGHT_STEP, kTouch);
     if (ccLayout.toggle[i].width > 0) {
       frame.hit(fr(ccLayout.toggle[i]), static_cast<fui::ActionId>(toggles[i]), 0, kTouch);
     }
@@ -467,8 +479,13 @@ void FrontlightPanelActivity::buildThemedPanel(UiScreen& screen) {
     frame.hit(fr(ccLayout.tile[i]), ACTION_TILE, static_cast<int16_t>(kThemedTile[i]), kTouch);
   }
   GUI.drawControlCenter(renderer, spec, ccLayout, state, !veiled);
+#if CROSSPOINT_GRAY_UI
   // The veil lives in the gray ink, which a non-gray frame discards.
   veiled = renderer.isGrayFrame();
+#else
+  // The dots stay in the frame. Drawing them again after Invert colors would wipe the page.
+  veiled = true;
+#endif
 }
 
 void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
@@ -505,7 +522,7 @@ void FrontlightPanelActivity::buildPanelScreen(UiScreen& screen) {
   }
 
   if (Frontlight.present()) {
-    addSliderRow(screen, tr(STR_BRIGHTNESS), brightness, ACTION_BRIGHTNESS, ACTION_BRIGHTNESS_STEP,
+    addSliderRow(screen, tr(STR_BRIGHTNESS), shownBrightness(), ACTION_BRIGHTNESS, ACTION_BRIGHTNESS_STEP,
                  /*showToggle=*/!slideSwitchOwnsLight());
     if (Frontlight.hasColorTemperature()) {
       addSliderRow(screen, tr(STR_WARMTH), warmth, ACTION_WARMTH, ACTION_WARMTH_STEP, /*showToggle=*/false);

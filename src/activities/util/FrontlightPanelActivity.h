@@ -16,20 +16,17 @@
 class FrontlightPanelActivity final : public Activity, private UiAppHost {
   ButtonNavigator buttonNavigator;
 
-  uint8_t brightness = 60;
+  uint8_t brightness = 60;         // of the light when it is on, never 0
+  uint8_t restoreBrightness = 60;  // before the current drag, kept when it ends at 0%
   uint8_t warmth = 50;
   // Warmth when the panel opened: auto warmth may have moved it away from the saved value, so only a
   // change made here is saved.
   uint8_t enterWarmth = 50;
   bool lightOn = false;
   // lightOn is seeded from the live hardware state (Frontlight.isOn()), which
-  // legitimately diverges from the saved SETTINGS.frontlightOn preference —
-  // e.g. after a wake with frontlightRestoreOnWake off, the light stays off
-  // live while the saved "was on" preference is deliberately kept (see
-  // main.cpp's restoreLightOn). brightness/warmth have no such divergence
-  // (always restored unconditionally on boot), so only lightOn needs a
-  // touched-by-the-user flag: onExit() must not persist a mirror that never
-  // reflected user intent in the first place.
+  // can diverge from the saved SETTINGS.frontlightOn (a silent reboot replays
+  // the live state, see main.cpp's restoreLightOn). onExit() saves it only when
+  // the user changed it here.
   bool lightOnChanged = false;
   bool draggingSlider = false;
   // The touch tile toggles SETTINGS.touchReaderControls between off and this
@@ -72,6 +69,8 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   void toggleLight();
   void toggleWarmth();
   void runTile(int idx);
+  uint8_t shownBrightness() const;
+  bool applyBrightness(uint8_t next, uint8_t restore);
   // Copy the panel's live brightness/warmth/lightOn into SETTINGS and save if
   // anything actually changed. onExit() runs it on every way out.
   void persistLightSettings();

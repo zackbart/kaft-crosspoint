@@ -15,14 +15,15 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "KaftTheme.h"
 #include "RecentBooksStore.h"
+#include "UiFontIds.h"
 #include "components/MaskIcon.h"
 #include "components/UITheme.h"
 #include "components/icons/emptyStateIcons.h"
 #include "components/icons/kaftIcons.h"
-#include "UiFontIds.h"
 #include "fontIds.h"
 
 namespace {
@@ -30,15 +31,15 @@ int D(const GfxRenderer& r, const int px) { return designToLogical(r, px); }
 
 constexpr int COVER_W = 183;  // front cover, design px; the others are scaled from it
 constexpr int COVER_H = 275;
-constexpr int PAD = 32;       // design px above and below the stack
+constexpr int COVER_MAX_H = 291;  // a short text block leaves the front cover this much, so PAD holds
+constexpr int COVER_MAX_W = 194;
+constexpr int PAD = 24;       // design px above and below the stack
 constexpr int GAP = 16;       // cover to bar, bar to text
 constexpr int BAR_H = 8;      // thick progress bar
 constexpr int TEXT_W = 278;   // text block width
 constexpr int TEXT_GAP = 4;
 constexpr int GRAY_TEXT_LEVEL = KaftShade::SECONDARY;  // text/secondary, the list rows' value gray
 constexpr int COVER_RADIUS = 8;
-constexpr int BAR_TRACK_LEVEL = KaftShade::TRACK;  // fill/track
-constexpr int BAR_FILL_LEVEL = KaftShade::STRONG;    // fill/strong
 // Cover art reads darker on the panel than on screen: a tone curve
 // (level^1.5, 0 white .. 15 black) lifts the mid-tones and keeps black and
 // paper. Neighbours then fade toward paper as in Figma ("Faded 1" 25%,
@@ -143,7 +144,7 @@ const uint8_t* kaftCoverToneLut() { return coverLuts().lut[0]; }
 // enough height that a 2:3 cover is as wide as the front slot; smaller slots
 // scale the art down.
 int KaftTheme::readingShelfThumbHeight(const GfxRenderer& renderer) const {
-  return (D(renderer, COVER_W) * 5 + 2) / 3;
+  return (D(renderer, COVER_MAX_W) * 5 + 2) / 3;
 }
 
 // Figma "Unread: empty" and friends: the content area is a centred column with 32 px padding,
@@ -161,10 +162,18 @@ int KaftTheme::drawEmptyState(GfxRenderer& renderer, const Rect area, const Empt
   if (lead && *lead == '\0') lead = nullptr;
   const auto lines = body ? renderer.wrappedText(UI_SMALL_FONT_ID, body, textW, 3) : std::vector<std::string>{};
   const auto leadLines = lead ? renderer.wrappedText(UI_10_FONT_ID, lead, textW, 2) : std::vector<std::string>{};
+  auto titleLines = renderer.wrappedText(UI_12_FONT_ID, title, textW, 2, EpdFontFamily::BOLD);
+  if (titleLines.empty()) titleLines.emplace_back();  // an empty title keeps its line
+  // Two lines of about the same length, not one word alone on the second.
+  for (int w = textW * 9 / 10; titleLines.size() == 2 && w >= textW / 2; w -= textW / 10) {
+    auto narrower = renderer.wrappedText(UI_12_FONT_ID, title, w, 3, EpdFontFamily::BOLD);
+    if (narrower.size() != 2) break;
+    titleLines = std::move(narrower);
+  }
   // EmptyIcon::None: the text alone (End of book in landscape).
   const int iconBlock = icon == EmptyIcon::None ? 0 : iconSize + D(renderer, 16);
   const int leadH = leadLines.empty() ? 0 : D(renderer, TEXT_GAP) + static_cast<int>(leadLines.size()) * lineLead;
-  const int blockH = iconBlock + lineTitle + leadH +
+  const int blockH = iconBlock + static_cast<int>(titleLines.size()) * lineTitle + leadH +
                      (lines.empty() ? 0 : D(renderer, TEXT_GAP) + static_cast<int>(lines.size()) * lineBody) +
                      reserveBelow;
   // Figma: the frame pads 32 above and 40 below, so the block sits 4 design px above centre.
@@ -188,6 +197,22 @@ int KaftTheme::drawEmptyState(GfxRenderer& renderer, const Rect area, const Empt
     case EmptyIcon::Settings: art = &icon_empty_settings; break;
     case EmptyIcon::CrossPoint: art = &icon_empty_crosspoint; break;
     case EmptyIcon::Usb: art = &icon_empty_usb; break;
+    case EmptyIcon::KaftLogo:
+      art = &icon_empty_logo;
+      break;
+    case EmptyIcon::Refresh:
+      art = &icon_empty_refresh;
+      break;
+    case EmptyIcon::Clock:
+      art = &icon_empty_clock;
+      break;
+#if !FREEINK_DEVICE_METALIO_EINK4_PLUS && !FREEINK_DEVICE_X4PRO
+    case EmptyIcon::Button:
+      art = &icon_empty_button;
+      break;
+#else
+    case EmptyIcon::Button:  // these show their device drawing instead
+#endif
     case EmptyIcon::Book:
     case EmptyIcon::None: break;
   }
@@ -207,8 +232,10 @@ int KaftTheme::drawEmptyState(GfxRenderer& renderer, const Rect area, const Empt
     (void)gray;
 #endif
   };
-  centred(UI_12_FONT_ID, y, lineTitle, title, EpdFontFamily::BOLD, false);
-  y += lineTitle;
+  for (const auto& line : titleLines) {
+    centred(UI_12_FONT_ID, y, lineTitle, line.c_str(), EpdFontFamily::BOLD, false);
+    y += lineTitle;
+  }
   if (!leadLines.empty()) y += D(renderer, TEXT_GAP);
   for (const auto& line : leadLines) {
     centred(UI_10_FONT_ID, y, lineLead, line.c_str(), EpdFontFamily::REGULAR, false);
@@ -287,8 +314,10 @@ void KaftTheme::drawReadingShelf(GfxRenderer& renderer, const Rect area, const R
   const int barH = D(renderer, BAR_H);
 
   // Text block height: title (up to two lines), author, progress caption.
-  const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, spec.front->title.c_str(), textW, 2, EpdFontFamily::BOLD);
-  const bool hasAuthor = !spec.front->author.empty();
+  const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, spec.title ? spec.title : spec.front->title.c_str(),
+                                               textW, 2, EpdFontFamily::BOLD);
+  const char* byline = spec.byline ? spec.byline : spec.front->author.c_str();
+  const bool hasAuthor = byline[0] != '\0';
   const bool hasCaption = spec.progressText && spec.progressText[0];
   int textH = static_cast<int>(titleLines.size()) * lineTitle;
   if (hasAuthor) textH += textGap + lineSmall;
@@ -302,8 +331,7 @@ void KaftTheme::drawReadingShelf(GfxRenderer& renderer, const Rect area, const R
   // at full size) also has to fit the width, for narrower screens.
   constexpr int STACK_W = 311;
   const int widthCoverH = area.width * COVER_W / STACK_W * COVER_H / COVER_W;
-  const int coverH =
-      std::max(D(renderer, 60), std::min({D(renderer, COVER_H), avail - fixed, widthCoverH}));
+  const int coverH = std::max(D(renderer, 60), std::min({D(renderer, COVER_MAX_H), avail - fixed, widthCoverH}));
   const int coverW = coverH * D(renderer, COVER_W) / D(renderer, COVER_H);
   const int scale = coverH * 1000 / D(renderer, COVER_H);  // permille of the design size
   const int stackH = coverH + fixed;
@@ -404,27 +432,8 @@ void KaftTheme::drawReadingShelf(GfxRenderer& renderer, const Rect area, const R
   renderer.maskRoundedRectOutsideCorners(front.x, front.y, front.width, front.height, radius);
   layout.front = front;
 
-  // Progress bar: a fully rounded track with a rounded fill (Figma "Progress
-  // Bar", Thick). Gray frames draw ink for smooth ends, then tint it.
   const int barY = frontY + coverH + gap;
-  const int fillW = coverW * std::clamp(spec.progress, 0, 100) / 100;
-  const int barR = barH / 2;
-#if CROSSPOINT_GRAY_UI
-  if (renderer.isGrayFrame()) {
-    renderer.fillRoundedRect(frontX, barY, coverW, barH, barR, Color::Black);
-    renderer.tintGray(frontX, barY, coverW, barH, BAR_TRACK_LEVEL);
-    if (fillW > 0) {
-      // The fill keeps its round ends, so a small value still shows a full dot.
-      const int w = std::max(fillW, barH);
-      renderer.fillRoundedRect(frontX, barY, w, barH, barR, Color::Black);
-      renderer.tintGray(frontX, barY, w, barH, BAR_FILL_LEVEL);
-    }
-  } else
-#endif
-  {
-    renderer.fillRoundedRect(frontX, barY, coverW, barH, barR, Color::LightGray);
-    if (fillW > 0) renderer.fillRoundedRect(frontX, barY, std::max(fillW, barH), barH, barR, Color::Black);
-  }
+  kaftProgressBar(renderer, Rect(frontX, barY, coverW, barH), coverW * std::clamp(spec.progress, 0, 100) / 100);
 
   // Title, author, caption: centred under the bar.
   int y = barY + barH + gap;
@@ -434,7 +443,7 @@ void KaftTheme::drawReadingShelf(GfxRenderer& renderer, const Rect area, const R
   }
   if (hasAuthor) {
     y += textGap;
-    const std::string author = renderer.truncatedText(UI_10_FONT_ID, spec.front->author.c_str(), textW);
+    const std::string author = renderer.truncatedText(UI_10_FONT_ID, byline, textW);
     centred(UI_10_FONT_ID, y, author.c_str(), EpdFontFamily::REGULAR, true);
     y += lineSmall;
   }
@@ -449,34 +458,36 @@ void KaftTheme::drawReadingShelf(GfxRenderer& renderer, const Rect area, const R
 // --- Grid view (Figma 338:60307) ----------------------------------------------
 // Unread and Finished as covers in three columns, 16 px apart and from the
 // edges; under each 2:3 cover the title (Semibold) and author, centred on one
-// line each. As many rows as fit make a page.
+// line each, and for a book in a series' own list a third line in gray (Figma
+// 594:96008). As many rows as fit make a page.
 namespace {
 constexpr int GRID_COLUMNS = 3;
+constexpr int GRID_STACK_STEP = 8;  // a series' covers, across (kaftRowCover)
 constexpr int GRID_PAD = 16;        // sides and top
 constexpr int GRID_GAP = 16;        // between cells, both ways
 constexpr int GRID_LABEL_GAP = 8;   // cover to title
 constexpr int GRID_LINE = 20;       // title and author lines
-constexpr int GRID_FOCUS_PAD = 8;   // focus plate around a cell (button navigation)
+constexpr int GRID_FOCUS_RING = 3;  // focus ring outside the cover (button navigation, Figma 556:22319)
 
 int gridCellWidth(const GfxRenderer& r, const Rect& area) {
   return (area.width - 2 * D(r, GRID_PAD) - (GRID_COLUMNS - 1) * D(r, GRID_GAP)) / GRID_COLUMNS;
 }
 int gridCoverHeight(const int cellWidth) { return cellWidth * 3 / 2; }
-int gridCellHeight(const GfxRenderer& r, const int cellWidth) {
-  return gridCoverHeight(cellWidth) + D(r, GRID_LABEL_GAP + 2 * GRID_LINE);
+int gridCellHeight(const GfxRenderer& r, const int cellWidth, const bool valueLine) {
+  return gridCoverHeight(cellWidth) + D(r, GRID_LABEL_GAP + (valueLine ? 3 : 2) * GRID_LINE);
 }
 }  // namespace
 
-int KaftTheme::bookGridPageSize(const GfxRenderer& r, const Rect& area) const {
+int KaftTheme::bookGridPageSize(const GfxRenderer& r, const Rect& area, const bool valueLine) const {
   const int w = gridCellWidth(r, area);
   if (w <= 0) return 0;
-  const int rows = (area.height - D(r, GRID_PAD) + D(r, GRID_GAP)) / (gridCellHeight(r, w) + D(r, GRID_GAP));
+  const int rows = (area.height - D(r, GRID_PAD) + D(r, GRID_GAP)) / (gridCellHeight(r, w, valueLine) + D(r, GRID_GAP));
   return std::max(1, rows) * GRID_COLUMNS;
 }
 
-Rect KaftTheme::bookGridCell(const GfxRenderer& r, const Rect& area, const int slot) const {
+Rect KaftTheme::bookGridCell(const GfxRenderer& r, const Rect& area, const int slot, const bool valueLine) const {
   const int w = gridCellWidth(r, area);
-  const int h = gridCellHeight(r, w);
+  const int h = gridCellHeight(r, w, valueLine);
   const int col = slot % GRID_COLUMNS;
   const int row = slot / GRID_COLUMNS;
   return Rect(area.x + D(r, GRID_PAD) + col * (w + D(r, GRID_GAP)), area.y + D(r, GRID_PAD) + row * (h + D(r, GRID_GAP)),
@@ -490,13 +501,12 @@ int KaftTheme::bookGridThumbHeight(const GfxRenderer& r, const Rect& area) const
 
 void KaftTheme::drawBookGridCell(const GfxRenderer& r, const Rect& cell, const ListRowSpec& spec,
                                  const bool highlight) const {
-  if (highlight) {
-    const int pad = D(r, GRID_FOCUS_PAD);
-    kaftPlate(r, Rect(cell.x - pad, cell.y - pad, cell.width + 2 * pad, cell.height + 2 * pad), D(r, GRID_FOCUS_PAD),
-              true, true, false);
-  }
   const int coverH = gridCoverHeight(cell.width);
-  kaftBookCover(r, Rect(cell.x, cell.y, cell.width, coverH), spec.cover, spec.coverPath);
+  kaftRowCover(r, Rect(cell.x, cell.y, cell.width, coverH), spec, GRID_STACK_STEP);
+  if (highlight) {
+    const int ring = D(r, GRID_FOCUS_RING);
+    r.drawRoundedRect(cell.x - ring, cell.y - ring, cell.width + 2 * ring, coverH + 2 * ring, 2, D(r, 6), true);
+  }
   const int lineH = r.getLineHeight(UI_10_FONT_ID);
   int y = cell.y + coverH + D(r, GRID_LABEL_GAP);
   const auto line = [&](const char* text, const EpdFontFamily::Style style) {
@@ -508,6 +518,30 @@ void KaftTheme::drawBookGridCell(const GfxRenderer& r, const Rect& cell, const L
     }
     y += D(r, GRID_LINE);
   };
-  line(spec.title, EpdFontFamily::BOLD);
+  if (spec.count > 0) {
+    // A series: its name and how many books it holds, centred together.
+    const int badge = kaftCountBadgeWidth(r, spec.count);
+    const int gap = D(r, 8);
+    const std::string shown = r.truncatedText(UI_10_FONT_ID, spec.title, cell.width - badge - gap, EpdFontFamily::BOLD);
+    const int w = r.getTextWidth(UI_10_FONT_ID, shown.c_str(), EpdFontFamily::BOLD);
+    const int x = cell.x + (cell.width - w - gap - badge) / 2;
+    r.drawText(UI_10_FONT_ID, x, y + (D(r, GRID_LINE) - lineH) / 2, shown.c_str(), true, EpdFontFamily::BOLD);
+    kaftCountBadge(r, spec.count, x + w + gap, y + D(r, GRID_LINE) / 2);
+    y += D(r, GRID_LINE);
+  } else {
+    line(spec.title, EpdFontFamily::BOLD);
+  }
   line(spec.description, EpdFontFamily::REGULAR);
+  if (spec.value && spec.value[0]) {
+    // label/medium in text/secondary, as the list rows' values.
+    const std::string shown = r.truncatedText(UI_VALUE_FONT_ID, spec.value, cell.width, EpdFontFamily::BOLD);
+    const int w = r.getTextWidth(UI_VALUE_FONT_ID, shown.c_str(), EpdFontFamily::BOLD);
+    const int h = r.getLineHeight(UI_VALUE_FONT_ID);
+    const int x = cell.x + (cell.width - w) / 2;
+    const int ty = y + (D(r, GRID_LINE) - h) / 2;
+    r.drawText(UI_VALUE_FONT_ID, x, ty, shown.c_str(), true, EpdFontFamily::BOLD);
+#if CROSSPOINT_GRAY_UI
+    r.tintGray(x, ty, w, h, GRAY_TEXT_LEVEL);
+#endif
+  }
 }

@@ -10,7 +10,8 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
-enum class InputType { Text, Password, Url };
+// Credential: shown as typed, but like Password and Url it always offers a Latin layout.
+enum class InputType { Text, Credential, Password, Url };
 
 // Text entry on the FreeInkUI keyboard component: the SDK layout tables and
 // keyboard() do the key rendering and hit-rect registration, InteractionBuffer
@@ -31,6 +32,8 @@ class KeyboardEntryActivity : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  // The control panel is about to cover the keys: the next frame is a complete one.
+  void hideOverlay(const RenderLock&) override { redrawKeys = true; }
   bool preventAutoSleep() override { return true; }
 
   // A secondary value at the right of the header, e.g. the quoted name being renamed.
@@ -130,6 +133,10 @@ class KeyboardEntryActivity : public Activity {
   // The key still drawn pressed. Render task only; a rendered frame keeps it
   // until the clear frame, so unrelated redraws do not drop it.
   int16_t flashShown = NO_FLASH_KEY;
+  // The keys on the glass. Render task only.
+  const freeink::ui::KeyboardLayout* shownLayout = nullptr;
+  bool shownAccent = false;
+  std::atomic<bool> redrawKeys{false};  // something else has been on the glass since
   // Set by render() after a flashed frame is on the panel; loop() turns it into
   // flashClearDue once no tap has arrived for FLASH_IDLE_MS.
   std::atomic<bool> flashPending{false};
@@ -167,16 +174,15 @@ class KeyboardEntryActivity : public Activity {
   bool activateValue(int16_t value, bool longPress);
   bool clearAllOrAltOnSelected();
 
-  // Kaft's field has a clear button (Figma "Rename"): shown while there is text, not for passwords.
+  // Kaft's field has a clear button (Figma "Rename"): shown while there is text.
   bool showsClearButton() const;
-  freeink::ui::Rect clearButtonRect() const;
   // Kaft's one-line field (Figma "Rename file"): geometry shared by drawing and hit testing.
   struct KaftField {
     freeink::ui::Rect box;
     freeink::ui::Rect clear;
+    freeink::ui::Rect showPassword;  // checkbox row; empty without a password or room
     int textLeft = 0;
     int textRight = 0;
-    int toggleWidth = 0;
   };
   struct KaftView {
     int start = 0;

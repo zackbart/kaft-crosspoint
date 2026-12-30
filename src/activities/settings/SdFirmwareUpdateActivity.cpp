@@ -138,9 +138,9 @@ void SdFirmwareUpdateActivity::onConfirmationResult(const ActivityResult& result
     RenderLock lock(*this);
     state = State::UPDATING;
     writtenBytes = 0;
-    lastRenderedPercent = 101;
   }
   requestUpdateAndWait();
+  lastProgressMs = millis();
   performUpdate();
 }
 
@@ -151,9 +151,10 @@ void SdFirmwareUpdateActivity::performUpdate() {
     auto* self = static_cast<SdFirmwareUpdateActivity*>(ctx);
     self->writtenBytes = written;
     self->firmwareSize = total;
-    // immediate=true: wake the render task directly. We're in a tight sync
-    // loop so the main loop won't drain the requestedUpdate flag for us.
-    self->requestUpdate(true);
+    // Between two flash writes; no write starts until the frame is on the glass.
+    if (millis() - self->lastProgressMs < UPDATE_PROGRESS_INTERVAL_MS) return;
+    self->requestUpdateAndWait();
+    self->lastProgressMs = millis();
   };
 
   // Re-validate at flash time (TOCTOU): SD is removable, so don't trust the
@@ -227,27 +228,21 @@ void SdFirmwareUpdateActivity::render(RenderLock&&) {
   const Rect area = statusMessageArea(renderer, state == State::CONFIRMING);
 
   if (state == State::VALIDATING) {
-    drawStatusMessage(renderer, area, tr(STR_VALIDATING_FIRMWARE), nullptr);
+    drawStatusMessage(renderer, area, tr(STR_VALIDATING_FIRMWARE), nullptr, 0, MessageIcon::KaftLogo);
   } else if (state == State::CONFIRMING) {
     // File name only, to keep the body short.
     std::string name = firmwarePath;
     const auto pos = name.find_last_of('/');
     if (pos != std::string::npos) name = name.substr(pos + 1);
-    drawStatusMessage(renderer, area, tr(STR_FIRMWARE_UPDATE_PROMPT), name.c_str());
+    drawStatusMessage(renderer, area, tr(STR_FIRMWARE_UPDATE_PROMPT), name.c_str(), 0, MessageIcon::KaftLogo);
     GUI.drawWideButton(renderer, statusButtonRect(renderer), tr(STR_UPDATE), false);
   } else if (state == State::UPDATING) {
-    // Throttle redraws to once per percent.
     const unsigned int pct = firmwareSize > 0 ? static_cast<unsigned int>((writtenBytes * 100) / firmwareSize) : 0;
-    if (pct == lastRenderedPercent) {
-      return;
-    }
-    lastRenderedPercent = pct;
-
     const int y = drawStatusMessage(renderer, area, tr(STR_UPDATING), tr(STR_FIRMWARE_UPDATE_DO_NOT_POWER_OFF),
-                                    statusProgressReserve(renderer));
+                                    statusProgressReserve(renderer), MessageIcon::Refresh);
     drawStatusProgress(renderer, area, y, static_cast<int>(pct));
   } else if (state == State::SUCCESS) {
-    drawStatusMessage(renderer, area, tr(STR_UPDATE_COMPLETE), tr(STR_RESTARTING_HINT));
+    drawStatusMessage(renderer, area, tr(STR_UPDATE_COMPLETE), tr(STR_RESTARTING_HINT), 0, MessageIcon::KaftLogo);
   } else if (state == State::FAILED) {
     drawStatusMessage(renderer, area, tr(STR_UPDATE_FAILED), errorMessage.empty() ? nullptr : errorMessage.c_str(), 0,
                       MessageIcon::Settings);

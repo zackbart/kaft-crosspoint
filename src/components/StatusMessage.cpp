@@ -2,13 +2,15 @@
 
 #include <GfxRenderer.h>
 
+#include <algorithm>
 #include <string>
 
-#include "UiFontIds.h"
 #include "HapticFeedback.h"
 #include "MappedInputManager.h"
+#include "UiFontIds.h"
 #include "components/MaskIcon.h"
 #include "components/UITheme.h"
+#include "components/themes/kaft/KaftTheme.h"
 #include "fontIds.h"
 
 namespace {
@@ -19,6 +21,9 @@ constexpr int BAR_LABEL_OFFSET = 15;
 constexpr int BAND = 56;  // button 40 + 16 below it
 constexpr int BODY_LINES = 4;
 constexpr int TITLE_LINES = 2;
+// Kaft: the Library's thick progress bar (Figma "Progress Bar", Thick), as wide as the text block.
+constexpr int KAFT_BAR_H = 8;
+constexpr int KAFT_BAR_W = 278;
 
 int lineCount(const GfxRenderer& renderer, int fontId, const char* text, int width, int maxLines,
               EpdFontFamily::Style style) {
@@ -88,6 +93,9 @@ int drawStatusMessage(GfxRenderer& renderer, const Rect& area, const char* title
 }
 
 int statusProgressReserve(const GfxRenderer& renderer) {
+  if (UITheme::getInstance().isKaft()) {
+    return designToLogical(renderer, SIDE_PAD) + designToLogical(renderer, KAFT_BAR_H);
+  }
   const auto& metrics = UITheme::getInstance().getMetrics();
   // Gap above the bar, the bar, and the percent label the bar draws under itself.
   return designToLogical(renderer, SIDE_PAD) + metrics.progressBarHeight + renderer.getLineHeight(UI_10_FONT_ID) +
@@ -109,6 +117,16 @@ StatusConfirm statusConfirmInput(const GfxRenderer& renderer, MappedInputManager
 }
 
 void drawStatusProgress(GfxRenderer& renderer, const Rect& area, const int y, const int percent) {
+  if (UITheme::getInstance().isKaft()) {
+    // The Library card's bar, without a percent label.
+    const int pad = designToLogical(renderer, SIDE_PAD);
+    const int h = designToLogical(renderer, KAFT_BAR_H);
+    const int w = std::min(designToLogical(renderer, KAFT_BAR_W), area.width - 2 * pad);
+    const int x = area.x + (area.width - w) / 2;
+    const int top = y + pad;
+    kaftProgressBar(renderer, Rect(x, top, w, h), w * std::clamp(percent, 0, 100) / 100);
+    return;
+  }
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int pad = designToLogical(renderer, SIDE_PAD);
   GUI.drawProgressBar(renderer, Rect{area.x + pad, y + pad, area.width - 2 * pad, metrics.progressBarHeight}, percent,

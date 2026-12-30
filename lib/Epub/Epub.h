@@ -17,6 +17,8 @@ class ZipFile;
 class Epub {
  public:
   struct SyncMetadata {
+    std::string title;
+    std::string author;
     std::string isbn;
     std::string asin;
     std::string series;
@@ -57,6 +59,7 @@ class Epub {
   bool parseTocNavFile(ZipFile* sharedZip) const;
   void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
   CssParser::ParseResult parseCssFiles(CssParser::CacheStatus existingCacheStatus) const;
+  void releaseIndexingLists();
 
  public:
   // Computes the cache key only; never creates or moves a cache folder.
@@ -70,7 +73,8 @@ class Epub {
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
   bool loadMetadata(std::string& title, std::string& author);
-  bool loadSyncMetadata(SyncMetadata& metadata);
+  // `description`, when given, gets the book's own description (plain text or HTML).
+  bool loadSyncMetadata(SyncMetadata& metadata, std::string* description = nullptr);
   bool clearCache() const;
   void setupCacheDir() const;
   const std::string& getCachePath() const;

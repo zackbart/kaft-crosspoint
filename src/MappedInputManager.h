@@ -4,6 +4,7 @@
 
 #include <array>
 
+#include "util/ButtonPick.h"
 #include "util/HomeButtonInput.h"
 #include "util/PowerButtonClickInput.h"
 #include "util/PowerButtonInput.h"
@@ -21,8 +22,8 @@ class MappedInputManager {
   // A touch is reported as pressed (and its row or key highlighted) once held
   // this long. A gray UI frame takes about 0.4 s and a highlight drawn first
   // delays what the tap opens or types, so there a quick tap is not reported
-  // as pressed at all and draws only its result. The X4 Pro waits longer, as
-  // its pressed-state frame is slower to draw; the keyboard's 440 ms long press
+  // as pressed at all and draws only its result. The four-tone
+  // readers wait longer, as their pressed-state frame is slower to draw; the keyboard's 440 ms long press
   // still needs a press reported before it.
   static const unsigned long TOUCH_DOWN_SELECT_DELAY_MS;
 
@@ -133,15 +134,20 @@ class MappedInputManager {
 
   // travelY: vertical distance the finger moved, in screen pixels (never negative).
   SwipeDir wasSwipe(int* startX = nullptr, int* startY = nullptr, int* travelY = nullptr) const;
+  // Where a finished swipe began and ended, in screen coordinates.
+  bool swipeEnds(int& startX, int& startY, int& endX, int& endY) const {
+    return decodeSwipe(startX, startY, endX, endY);
+  }
   // Back = left-to-right swipe anchored at the left edge. Public so swipe-mode
   // page turns (reader) can exclude it from a plain SwipeDir::Right.
   bool wasBackGesture() const;
   // A tap on the header back button alone (not the edge swipe).
   bool wasHeaderBackTap() const;
-  // Home-key boards use a short Home-key tap to exit; their bottom-edge swipe
-  // is intentionally unused. Other boards retain the bottom-edge Home gesture.
-  // The reader menu remains on its existing top-edge gesture and middle tap.
+  // A swipe up from the bottom edge, on every touch board, or a Home-key press
+  // set to Home on boards that have the key.
   bool wasHomeGesture() const;
+  // The swipe alone, for screens where it does more than the Home key.
+  bool wasHomeSwipe() const;
   // Configured one-frame action, independent of the gesture that triggered it.
   HomeButtonAction homeButtonAction() const { return homeAction; }
   void resetHomeButtonInput() const {
@@ -151,6 +157,11 @@ class MappedInputManager {
 #endif
     deferredHomeAction = HomeButtonAction::Ignore;
   }
+  // Button mapping: while a screen asks for this on every loop pass, a press of a device button on a
+  // touch board is reported by pickedButton() when it is let go, and does nothing else. Holding Power
+  // still turns the device off.
+  void pickButtons() const { pickRequested = gpio.hasTouch(); }
+  ButtonPick::Key pickedButton() const { return picked; }
   bool wasMenuGesture() const;
   // Top-edge down-swipe opens the control center on touch boards.
   // ActivityManager consumes it before activity input.
@@ -196,6 +207,13 @@ class MappedInputManager {
   void rememberTouchHeldTime() const;
   void suppressNextRelease(Button button) const;
 
+  // Fills `picked` from this frame's edges and drops what those buttons would do.
+  void updatePick() const;
+
+  mutable ButtonPick buttonPick;
+  mutable ButtonPick::Key picked = ButtonPick::Key::None;
+  mutable bool pickRequested = false;
+  mutable bool picking = false;
   mutable RemoteButtonInput remoteInput;
   mutable HomeButtonInput homeButtonInput;
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS

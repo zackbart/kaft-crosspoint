@@ -20,6 +20,7 @@
 #include "fontIds.h"
 #include "util/ParagraphIndentMigration.h"
 #include "util/PluginLocations.h"
+#include "util/SleepClock.h"
 
 namespace {
 
@@ -104,7 +105,9 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // Font family and size — both use dynamic getter/setters in SettingsList (the
   // option lists depend on the SD font registry), so the generic loop skips them.
   doc["fontFamily"] = STORED_BUILTIN_FONT;
-  doc["fontSize"] = fontPointSize;
+  // "fontSize" stays in whole points, so older firmware can still read it.
+  doc["fontSize"] = fontPointSize();
+  doc["fontSizeEighths"] = fontSizeEighths;
   // SD card font family name — not in SettingsList, save manually
   if (sdFontFamilyName[0] != '\0') {
     doc["sdFontFamilyName"] = sdFontFamilyName;
@@ -229,7 +232,23 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   const bool hasSavedWidth = indentSpaces.is<int>();
   const int savedWidth = hasSavedWidth ? indentSpaces.as<int>() : 0;
   paragraphIndentSpaces = migrateParagraphIndentSpaces(hasSavedWidth, savedWidth, extraParagraphSpacing != 0);
-  if (!hasSavedWidth || savedWidth < 0 || savedWidth > 5) needsResave = true;
+  if (!hasSavedWidth || savedWidth != paragraphIndentSpaces) needsResave = true;
+
+  // "publisherFonts" had a third choice, for headings and accents only. Only "all text" carries over.
+  if (doc["bookFonts"].isNull() && doc["publisherFonts"].is<int>()) {
+    publisherFonts = doc["publisherFonts"].as<int>() == 2 ? 1 : 0;
+    needsResave = true;
+  }
+
+  // The book percentage was a switch next to the page numbers. Only one of the two shows now: the
+  // percentage carries over when it stood alone, else the page numbers stay.
+  if (doc["statusBarProgressUnit"].isNull() && (doc["statusBarBookProgressPercentage"] | 0) != 0) {
+    if (statusBarChapterPageCount == 0) {
+      statusBarChapterPageCount = PAGE_NUMBERS_BOOK;
+      statusBarProgressUnit = PROGRESS_PERCENTAGE;
+    }
+    needsResave = true;
+  }
 
   // Older files stored one combined touch mode under "touchReaderControls":
   // 0=off, 1=tap, 2=swipe, 3=inverted tap. Split it into the master toggle
@@ -276,7 +295,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     storedFontSize = 12 + storedFontSize * 2;  // 0,1,2,3 -> 12,14,16,18
     needsResave = true;
   }
-  fontPointSize = storedFontSize;
+  // The exact size counts only while it belongs to the whole one: older firmware changes just that.
+  fontSizeEighths = doc["fontSizeEighths"] | static_cast<uint16_t>(0);
+  if (fontPointSize() != storedFontSize) fontSizeEighths = storedFontSize * 8;
 
   // Font family — uses dynamic getter/setter in SettingsList so the generic loop skips it.
   const uint8_t storedFontFamily = doc["fontFamily"] | STORED_BUILTIN_FONT;
@@ -359,9 +380,11 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
 
 CrossPointSettings::StatusBarSpec CrossPointSettings::statusBarSpec() const {
   StatusBarSpec spec;
-  spec.showChapterPageCount = statusBarChapterPageCount != 0;
-  spec.bookPageNumbers = statusBarChapterPageCount == PAGE_NUMBERS_BOOK;
-  spec.showBookProgressPercent = statusBarBookProgressPercentage != 0;
+  const bool percent = statusBarProgressUnit == PROGRESS_PERCENTAGE;
+  spec.showChapterPageCount = statusBarChapterPageCount != 0 && !percent;
+  spec.bookPageNumbers = statusBarChapterPageCount == PAGE_NUMBERS_BOOK && !percent;
+  spec.showProgressPercent = statusBarChapterPageCount != 0 && percent;
+  spec.chapterPercent = statusBarChapterPageCount != PAGE_NUMBERS_BOOK;
   spec.titleMode = statusBarTitle;
   spec.showBattery = statusBarBattery != 0;
   spec.showBatteryPercent = hideBatteryPercentage == HIDE_NEVER;
@@ -388,12 +411,10 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   spec.viewportHeight = viewportHeight;
   spec.hyphenationEnabled = hyphenationEnabled != 0;
   spec.embeddedStyle = embeddedStyle != 0;
-  // Same layout as Display, so switching between them keeps the section cache.
-  spec.imageRendering = imageRendering == IMAGES_DISPLAY_BW ? static_cast<uint8_t>(IMAGES_DISPLAY) : imageRendering;
   spec.focusReadingEnabled = focusReadingEnabled != 0;
 #if CROSSPOINT_VECTOR_FONTS
-  if (spec.embeddedStyle && publisherFonts <= static_cast<uint8_t>(PublisherFonts::All)) {
-    spec.publisherFonts = static_cast<PublisherFonts>(publisherFonts);
+  if (spec.embeddedStyle && publisherFonts) {
+    spec.publisherFonts = PublisherFonts::All;
   }
 #endif
   return spec;
@@ -404,9 +425,8 @@ float CrossPointSettings::getReaderLineCompression() const {
 }
 
 unsigned long CrossPointSettings::getSleepTimeoutMs() const {
-  if (sleepTimeoutMinutes >= SLEEP_TIMEOUT_NEVER_MINUTES) return 0UL;
-  const uint8_t minutes =
-      std::clamp(sleepTimeoutMinutes, MIN_SLEEP_TIMEOUT_MINUTES, static_cast<uint8_t>(SLEEP_TIMEOUT_NEVER_MINUTES - 1));
+  if (sleepTimeoutMinutes == SLEEP_TIMEOUT_NEVER_MINUTES) return 0UL;
+  const uint8_t minutes = std::clamp(sleepTimeoutMinutes, MIN_SLEEP_TIMEOUT_MINUTES, MAX_SLEEP_TIMEOUT_MINUTES);
   return static_cast<unsigned long>(minutes) * 60UL * 1000UL;
 }
 
@@ -435,6 +455,9 @@ void CrossPointSettings::useKaftSleepScreens() {
     case CUSTOM:
     case QUICK_RESUME:
       break;
+    case CLOCK:
+      if (!sleepclock::supported()) sleepScreen = COVER;
+      break;
     case TRANSPARENT_CUSTOM:
       sleepScreen = CUSTOM;
       break;
@@ -447,12 +470,15 @@ void CrossPointSettings::useKaftSleepScreens() {
 
 void CrossPointSettings::clearSdFontFamily() {
   sdFontFamilyName[0] = '\0';
-  fontPointSize =
-      snapToNearestPointSize(BUILTIN_READER_SIZES, std::size(BUILTIN_READER_SIZES), fontPointSize);
+#if CROSSPOINT_ALLO_ONLY_UI
+  fontSizeEighths = vectorReaderSizeEighths(fontSizeEighths);
+#else
+  fontSizeEighths = builtinReaderSize(fontPointSize()) * 8;
+#endif
   saveToFile();
 }
 
-int CrossPointSettings::getReaderFontId() const { return getReaderFontId(fontPointSize); }
+int CrossPointSettings::getReaderFontId() const { return getReaderFontId(fontPointSize()); }
 
 int CrossPointSettings::getReaderFontId(const uint8_t pointSize) const {
   // Check SD card font first
@@ -462,12 +488,11 @@ int CrossPointSettings::getReaderFontId(const uint8_t pointSize) const {
     // Fall through to built-in if SD font not found
   }
 
-  // A built-in family only exists at BUILTIN_READER_SIZES, so a size
+  // A built-in family only exists at builtinReaderSize(), so a size
   // carried over from an SD family may not be one of them. ensureLoaded()
   // normally persists the snap; snap again here (without allocating — this runs
   // in the page render loop) so rendering is correct even before it has run.
-  const uint8_t pt =
-      snapToNearestPointSize(BUILTIN_READER_SIZES, std::size(BUILTIN_READER_SIZES), pointSize);
+  const uint8_t pt = builtinReaderSize(pointSize);
 #if CROSSPOINT_ALLO_ONLY_UI
   // Metalio's built-in reader font is Allo, loaded as a TTF face per size (no
   // Noto ids exist here). ensureLoaded() has bound it before rendering.

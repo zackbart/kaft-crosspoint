@@ -101,30 +101,28 @@ void OtaUpdateActivity::render(RenderLock&&) {
 
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_UPDATE));
 
-  float updaterProgress = 0;
-  if (state == UPDATE_IN_PROGRESS) {
-    LOG_DBG("OTA", "Update progress: %d / %d", updater.getProcessedSize(), updater.getTotalSize());
-    updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(updater.getTotalSize());
-    // Only update every 2% at the most
-    if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2) {
-      return;
-    }
-    lastUpdaterPercentage = static_cast<int>(updaterProgress * 100);
-  }
-
   const Rect area = statusMessageArea(renderer, state == WAITING_CONFIRMATION);
 
   if (state == CHECKING_FOR_UPDATE) {
-    drawStatusMessage(renderer, area, tr(STR_CHECKING_UPDATE), nullptr);
+    drawStatusMessage(renderer, area, tr(STR_CHECKING_UPDATE), nullptr, 0, MessageIcon::KaftLogo);
   } else if (state == WAITING_CONFIRMATION) {
     drawStatusMessage(renderer, area, (std::string(tr(STR_NEW_VERSION)) + updater.getLatestVersion()).c_str(),
-                      (std::string(tr(STR_CURRENT_VERSION)) + CROSSPOINT_VERSION).c_str());
+                      (std::string(tr(STR_CURRENT_VERSION)) + CROSSPOINT_VERSION).c_str(), 0, MessageIcon::KaftLogo);
     GUI.drawWideButton(renderer, statusButtonRect(renderer), tr(STR_UPDATE), false);
   } else if (state == UPDATE_IN_PROGRESS) {
-    const std::string bytes =
-        std::to_string(updater.getProcessedSize()) + " / " + std::to_string(updater.getTotalSize());
-    const int y = drawStatusMessage(renderer, area, tr(STR_UPDATING), bytes.c_str(), statusProgressReserve(renderer));
-    drawStatusProgress(renderer, area, y, static_cast<int>(updaterProgress * 100));
+    const uint64_t done = updater.getProcessedSize();
+    const uint64_t total = updater.getTotalSize();
+    // Hundredths of a MB, not "%.2f": newlib keeps a float conversion's buffers, which fragment the heap.
+    const auto hundredths = [](const uint64_t bytes) {
+      return static_cast<unsigned>((bytes * 100 + 512 * 1024) / (1024 * 1024));
+    };
+    const unsigned doneMb = hundredths(done);
+    const unsigned totalMb = hundredths(total);
+    char size[40];
+    snprintf(size, sizeof(size), "%u.%02u / %u.%02u MB", doneMb / 100, doneMb % 100, totalMb / 100, totalMb % 100);
+    const int y = drawStatusMessage(renderer, area, tr(STR_UPDATING), size, statusProgressReserve(renderer),
+                                    MessageIcon::Refresh);
+    drawStatusProgress(renderer, area, y, total > 0 ? static_cast<int>(done * 100 / total) : 0);
   } else if (state == NO_UPDATE) {
     drawStatusMessage(renderer, area, tr(STR_NO_UPDATE), nullptr, 0, MessageIcon::Settings);
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
@@ -134,10 +132,17 @@ void OtaUpdateActivity::render(RenderLock&&) {
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else if (state == FINISHED) {
-    drawStatusMessage(renderer, area, tr(STR_UPDATE_COMPLETE), tr(STR_POWER_ON_HINT));
+    drawStatusMessage(renderer, area, tr(STR_UPDATE_COMPLETE), tr(STR_POWER_ON_HINT), 0, MessageIcon::KaftLogo);
   }
 
   renderer.displayBuffer();
+}
+
+// Called between two flash writes; returns when the frame is on the glass (UPDATE_PROGRESS_INTERVAL_MS).
+void OtaUpdateActivity::showProgress() {
+  if (millis() - lastProgressMs < UPDATE_PROGRESS_INTERVAL_MS) return;
+  requestUpdateAndWait();
+  lastProgressMs = millis();
 }
 
 void OtaUpdateActivity::runUpdateInstall() {
@@ -147,14 +152,8 @@ void OtaUpdateActivity::runUpdateInstall() {
     state = UPDATE_IN_PROGRESS;
   }
   requestUpdateAndWait();
-  const auto res = updater.installUpdate(
-      [](void* ctx) {
-        // immediate=true notifies the render task directly. The default deferred path only
-        // sets a flag consumed at the end of ActivityManager::loop(), which never runs while
-        // installUpdate() blocks this task.
-        static_cast<OtaUpdateActivity*>(ctx)->requestUpdate(true);
-      },
-      this);
+  lastProgressMs = millis();
+  const auto res = updater.installUpdate([](void* ctx) { static_cast<OtaUpdateActivity*>(ctx)->showProgress(); }, this);
 
   if (res != OtaUpdater::OK) {
     LOG_DBG("OTA", "Update failed: %d", res);

@@ -8,6 +8,7 @@
 
 #include "CrossPointSettings.h"
 #include "DictionaryDefinitionActivity.h"
+#include "NoDefinitionPage.h"
 #include "components/StatusLine.h"
 #include "components/UITheme.h"
 
@@ -72,7 +73,8 @@ void DictionaryWordSelectActivity::performLookup() {
       LOG_ERR("VOCAB", "Could not save successful dictionary lookup");
     }
     auto activity = makeUniqueNoThrow<DictionaryDefinitionActivity>(renderer, mappedInput, std::move(headword),
-                                                                    std::move(definition), dict.definitionsAreHtml());
+                                                                    std::move(definition), dict.definitionsAreHtml(),
+                                                                    DictionaryDefinitionActivity::Text::Book);
     if (!activity || !activity->enableLookup(dict, std::move(lookupText))) {
       LOG_ERR("DICT", "OOM: definition activity");
       popup = Popup::Error;
@@ -137,6 +139,10 @@ void DictionaryWordSelectActivity::loop() {
     performLookup();
     return;
   }
+  if (popup == Popup::NotFound && GUI.hasRowList()) {
+    if (noDefinitionPageClosed(mappedInput)) finish();
+    return;
+  }
   if (popup == Popup::NotFound || popup == Popup::Error) {
     if (millis() - popupTime >= POPUP_DURATION_MS) {
       statusline::clear();
@@ -147,6 +153,11 @@ void DictionaryWordSelectActivity::loop() {
 }
 
 void DictionaryWordSelectActivity::render(RenderLock&&) {
+  if (popup == Popup::NotFound && GUI.hasRowList()) {
+    statusline::clear();
+    drawNoDefinitionPage(renderer, lookupText.c_str());
+    return;
+  }
   renderer.clearScreen();
 
   auto* fcm = renderer.getFontCacheManager();
@@ -154,6 +165,7 @@ void DictionaryWordSelectActivity::render(RenderLock&&) {
   if (page) page->render(renderer, fontId, marginLeft, marginTop);
   scope.endScanAndPrewarm();
   if (page) page->render(renderer, fontId, marginLeft, marginTop);
+  statusline::bookPageDrawn();
 
   if (popup != Popup::None) {
     const bool busy = popup == Popup::Busy;

@@ -19,9 +19,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     values[CrossPointSettings::COVER] = StrId::STR_COVER;
     values[CrossPointSettings::COVER_CUSTOM] = StrId::STR_COVER_CUSTOM;
     values[CrossPointSettings::BLANK] = StrId::STR_NONE_OPT;
-    values[CrossPointSettings::QUICK_RESUME] = StrId::STR_QUICK_RESUME;
+    values[CrossPointSettings::QUICK_RESUME] = StrId::STR_SLEEP_LEAVE_PAGE;
     values[CrossPointSettings::TRANSPARENT_CUSTOM] = StrId::STR_TRANSPARENT;
     values[CrossPointSettings::COVER_TRANSPARENT] = StrId::STR_COVER_TRANSPARENT;
+    values[CrossPointSettings::CLOCK] = StrId::STR_SLEEP_CLOCK;
     return values;
   }();
   static constexpr auto STATUS_BAR_CLOCK_VALUES = [] {
@@ -44,12 +45,16 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                                "sleepScreen", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::Enum(StrId::STR_SLEEP_COVER_MODE, &CrossPointSettings::sleepScreenCoverMode,
                          {StrId::STR_FIT, StrId::STR_CROP}, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::Enum(StrId::STR_SLEEP_COVER_FIT, &CrossPointSettings::sleepBookCoverSize,
+                         {StrId::STR_PICTURE_TILED, StrId::STR_PICTURE_FILL, StrId::STR_PICTURE_SHOW_ALL},
+                         "sleepBookCoverSize", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::Enum(StrId::STR_SLEEP_COVER_FILTER, &CrossPointSettings::sleepScreenCoverFilter,
                          {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_INVERTED},
                          "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY));
-  emit(SettingInfo::Enum(StrId::STR_QUICK_RESUME_TIMEOUT, &CrossPointSettings::quickResumeSleepScreen,
-                         {StrId::STR_STATE_OFF, StrId::STR_STATE_ON}, "quickResumeSleepScreen",
-                         StrId::STR_CAT_DISPLAY));
+  // Kaft's sleep clock style: a row of the Sleep screen group while Clock is chosen.
+  emit(SettingInfo::Enum(StrId::STR_CLOCK_STYLE, &CrossPointSettings::sleepClockDark,
+                         {StrId::STR_LIGHT, StrId::STR_DARK}, "sleepClockDark"));
+  emit(SettingInfo::Toggle(StrId::STR_CLOCK_COVER, &CrossPointSettings::sleepClockCover, "sleepClockCover"));
   emit(SettingInfo::Enum(StrId::STR_HIDE_BATTERY, &CrossPointSettings::hideBatteryPercentage,
                          {StrId::STR_NEVER, StrId::STR_IN_READER, StrId::STR_ALWAYS}, "hideBatteryPercentage",
                          StrId::STR_CAT_DISPLAY));
@@ -70,10 +75,6 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     if (!CrossPointSettings::fadingFixSupported()) fadingFix.withWebHidden();
     emit(fadingFix);
   }
-#if FREEINK_CAP_FRONTLIGHT
-  emit(SettingInfo::Toggle(StrId::STR_RESTORE_LIGHT_ON_WAKE, &CrossPointSettings::frontlightRestoreOnWake,
-                           "frontlightRestoreOnWake", StrId::STR_CAT_DISPLAY));
-#endif
   // Night mode = inverted output polarity everywhere (ActivityManager
   // applies it to every activity), so it lives in the Display category.
   emit(SettingInfo::Toggle(StrId::STR_NIGHT_MODE, &CrossPointSettings::screenInverted, "screenInverted",
@@ -118,9 +119,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            StrId::STR_CAT_READER)
            .withTextSettings());
 #if CROSSPOINT_VECTOR_FONTS
-  emit(SettingInfo::Enum(StrId::STR_PUBLISHER_FONTS, &CrossPointSettings::publisherFonts,
-                         {StrId::STR_STATE_OFF, StrId::STR_PUBLISHER_FONTS_ACCENTS, StrId::STR_PUBLISHER_FONTS_ALL},
-                         "publisherFonts", StrId::STR_CAT_READER)
+  emit(SettingInfo::Toggle(StrId::STR_PUBLISHER_FONTS, &CrossPointSettings::publisherFonts, "bookFonts",
+                           StrId::STR_CAT_READER)
            .withTextSettings());
 #endif
   emit(SettingInfo::Toggle(StrId::STR_FOCUS_READING, &CrossPointSettings::focusReadingEnabled, "focusReadingEnabled",
@@ -137,11 +137,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_EXTRA_SPACING, &CrossPointSettings::extraParagraphSpacing,
                            "extraParagraphSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Value(StrId::STR_PARAGRAPH_INDENTATION, &CrossPointSettings::paragraphIndentSpaces, {0, 5, 1},
+  emit(SettingInfo::Value(StrId::STR_PARAGRAPH_INDENTATION, &CrossPointSettings::paragraphIndentSpaces,
+                          {0, CrossPointSettings::PARAGRAPH_INDENT, CrossPointSettings::PARAGRAPH_INDENT},
                           "paragraphIndentSpaces", StrId::STR_CAT_READER)
-           .withTextSettings());
-  emit(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
-                           StrId::STR_CAT_READER)
            .withTextSettings());
 #if CROSSPOINT_VECTOR_FONTS
   emit(SettingInfo::Enum(StrId::STR_READER_TEXT_WEIGHT, &CrossPointSettings::readerTextWeight,
@@ -149,10 +147,6 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                          "readerTextWeight", StrId::STR_CAT_READER)
            .withTextSettings());
 #endif
-  emitHidden(SettingInfo::Enum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering,
-                         {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS,
-                          StrId::STR_IMAGES_DISPLAY_BW},
-                         "imageRendering", StrId::STR_CAT_READER));
   emitHidden(SettingInfo::Toggle(StrId::STR_SAVE_VOCABULARY_LOOKUPS, &CrossPointSettings::vocabularyHistoryEnabled,
                            "vocabularyHistoryEnabled", StrId::STR_CAT_READER));
   // --- Controls ---
@@ -187,6 +181,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                             StrId::STR_TAP_TARGETS_MENU_TOP, StrId::STR_TAP_TARGETS_MENU_MIDDLE},
                            "tapTargets", StrId::STR_CAT_CONTROLS)
                .withDeviceHidden());
+    emit(SettingInfo::Toggle(StrId::STR_SIDE_SWIPES, &CrossPointSettings::sideSwipes, "sideSwipes",
+                             StrId::STR_CAT_CONTROLS)
+             .withDeviceHidden());
   }
   // No Settings row on the Metalio (no such buttons); still persisted and read
   // by the input code, so a saved value keeps working.
@@ -206,10 +203,6 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
 #endif
   emit(SettingInfo::Toggle(StrId::STR_SIDE_BTN_FOLLOW_ORIENTATION, &CrossPointSettings::sideButtonFollowOrientation,
                            "sideButtonFollowOrientation", StrId::STR_CAT_CONTROLS));
-  emitHidden(SettingInfo::Enum(StrId::STR_LONG_PRESS_BEHAVIOR, &CrossPointSettings::longPressButtonBehavior,
-                         {StrId::STR_LONG_PRESS_BEHAVIOR_OFF, StrId::STR_LONG_PRESS_BEHAVIOR_SKIP,
-                          StrId::STR_LONG_PRESS_BEHAVIOR_ORIENTATION},
-                         "longPressButtonBehavior", StrId::STR_CAT_CONTROLS));
   emit(buildLongPressMenuSetting());
   if (CrossPointSettings::hasPowerDoubleClick()) emit(buildDoublePowerButtonSetting());
   emit(buildShortPowerButtonSetting());
@@ -221,7 +214,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     emit(SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser,
                              "backShortToFileBrowser", StrId::STR_CAT_CONTROLS));
 
-  // Persisted here; set from the Connectivity -> Plugins popup.
+  // Persisted here; set from Settings > Plugins.
   emit(SettingInfo::Toggle(StrId::STR_PLUGINS, &CrossPointSettings::pluginsEnabled, "pluginsEnabled").withWebHidden());
   emit(SettingInfo::Toggle(StrId::STR_PLUGIN_HUB, &CrossPointSettings::pluginHubPromptHidden, "pluginHubPromptHidden")
            .withWebHidden());
@@ -246,6 +239,14 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            "removeReadBooksFromRecents", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
                            "moveFinishedToReadFolder", StrId::STR_CAT_SYSTEM));
+
+  // Category-less: the Books folder row of the Library settings writes it.
+  emit(SettingInfo::String(StrId::STR_BOOKS_FOLDER, &SETTINGS.booksFolder[0], sizeof(SETTINGS.booksFolder),
+                           "booksFolder"));
+
+  // Category-less: the Sleep screen group's Choose picture row writes it.
+  emit(SettingInfo::String(StrId::STR_CHOOSE_PICTURE, &SETTINGS.sleepPicture[0], sizeof(SETTINGS.sleepPicture),
+                           "sleepPicture"));
 
   // OPDS download options: category-less, so neither the device Settings
   // screen nor the web settings cards list them; both OPDS server screens do.
@@ -275,6 +276,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                           "autoWarmthPeakLevel"));
   emit(SettingInfo::Value(StrId::STR_AUTO_WARMTH_RESET, &CrossPointSettings::autoWarmthResetHour, {0, 23, 1},
                           "autoWarmthResetHour"));
+  emit(SettingInfo::Toggle(StrId::STR_NIGHT_MODE_AT_NIGHT, &CrossPointSettings::autoWarmthNightMode,
+                           "autoWarmthNightMode"));
 #endif
   emit(SettingInfo::Toggle(StrId::STR_FRONTLIGHT, &CrossPointSettings::frontlightOn, "frontlightOn",
                            StrId::STR_FRONTLIGHT));
@@ -383,11 +386,12 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
       },
       "koSyncOnSleep", StrId::STR_KOREADER_SYNC));
   // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
-  emit(SettingInfo::Enum(StrId::STR_PAGE_NUMBERS, &CrossPointSettings::statusBarChapterPageCount,
+  emit(SettingInfo::Enum(StrId::STR_BOOK_PROGRESS, &CrossPointSettings::statusBarChapterPageCount,
                          {StrId::STR_HIDE, StrId::STR_CHAPTER, StrId::STR_BOOK}, "statusBarChapterPageCount",
                          StrId::STR_CUSTOMISE_STATUS_BAR));
-  emit(SettingInfo::Toggle(StrId::STR_BOOK_PROGRESS_PERCENTAGE, &CrossPointSettings::statusBarBookProgressPercentage,
-                           "statusBarBookProgressPercentage", StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::Enum(StrId::STR_BOOK_PROGRESS_UNIT, &CrossPointSettings::statusBarProgressUnit,
+                         {StrId::STR_PAGES, StrId::STR_PERCENTAGE}, "statusBarProgressUnit",
+                         StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Enum(StrId::STR_PROGRESS_BAR, &CrossPointSettings::statusBarProgressBar,
                          {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE}, "statusBarProgressBar",
                          StrId::STR_CUSTOMISE_STATUS_BAR));
@@ -397,8 +401,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_CHAPTER_MARKS, &CrossPointSettings::statusBarChapterMarks, "statusBarChapterMarks",
                            StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Enum(StrId::STR_TITLE, &CrossPointSettings::statusBarTitle,
-                         {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE}, "statusBarTitle",
-                         StrId::STR_CUSTOMISE_STATUS_BAR));
+                         {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE, StrId::STR_BOOK_AND_CHAPTER},
+                         "statusBarTitle", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_BATTERY, &CrossPointSettings::statusBarBattery, "statusBarBattery",
                            StrId::STR_CUSTOMISE_STATUS_BAR));
 #ifndef KAFT_NO_XTC

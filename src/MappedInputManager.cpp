@@ -20,7 +20,7 @@ constexpr unsigned long SHORTCUT_BUTTON_LONG_PRESS_MS = 500;
 
 namespace fui = freeink::ui;
 
-#if CROSSPOINT_GRAY_UI && FREEINK_DEVICE_X4PRO
+#if CROSSPOINT_GRAY_UI_4TONE
 const unsigned long MappedInputManager::TOUCH_DOWN_SELECT_DELAY_MS = 400;
 #else
 const unsigned long MappedInputManager::TOUCH_DOWN_SELECT_DELAY_MS = CROSSPOINT_GRAY_UI ? 240 : 90;
@@ -37,6 +37,8 @@ void MappedInputManager::discardBufferedTouch() const {
 void MappedInputManager::update(const bool deferHomeButtonAction) const {
   remoteInput.reset();
   gpio.update();
+  picking = pickRequested;
+  pickRequested = false;
   if (gpio.hasTouch()) {
     float nx, ny;
     if (wasPressed(Button::Up) || wasPressed(Button::Down) || wasPressed(Button::Left) || wasPressed(Button::Right) ||
@@ -54,12 +56,13 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
   // Shared keys are physically held before the SDK emits logical Power.
   powerButtonInput.update(isPowerHeld(), powerReleased || sharedConfirmRelease,
                           (powerHeld || powerReleased) ? gpio.getPowerButtonHeldTime() : 0,
-                          SETTINGS.getPowerButtonDuration());
+                          picking ? SETTINGS.getPowerButtonHoldDuration() : SETTINGS.getPowerButtonDuration());
   const bool pagePressed =
       SETTINGS.vibration == CrossPointSettings::VIBRATION_TOUCH_PAGE && gpio.wasCapacitivePagePressed();
   HalHaptics::feedback(SETTINGS.vibration != CrossPointSettings::VIBRATION_OFF, pagePressed, SETTINGS.hapticIntensity);
+  updatePick();
   homeAction = HomeButtonAction::Ignore;
-  if (gpio.hasHomeKey()) {
+  if (gpio.hasHomeKey() && !picking) {
     homeAction = homeButtonInput.update(gpio.touchFrameTime(), gpio.wasHomeKeyTapped(), gpio.wasHomeKeyLongPressed(),
                                         wasSwipe() != SwipeDir::None, gpio.wasHomeKeyPressed(),
                                         static_cast<HomeButtonAction>(SETTINGS.homeButtonTapAction),
@@ -72,13 +75,12 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
     }
   }
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  {
+  if (!picking) {
     // The shortcut key runs the actions chosen for it, like the Home key.
     const bool down = gpio.isPressed(HalGPIO::BTN_CONFIRM);
     const bool held = down && !shortcutLongFired && gpio.getHeldTime() >= SHORTCUT_BUTTON_LONG_PRESS_MS;
     if (held) shortcutLongFired = true;
     const bool tapped = gpio.wasReleased(HalGPIO::BTN_CONFIRM) && !shortcutLongFired;
-    if (!down) shortcutLongFired = false;
     const auto shortcutAction =
         shortcutButtonInput.update(millis(), tapped, held, false, gpio.wasPressed(HalGPIO::BTN_CONFIRM),
                                    static_cast<HomeButtonAction>(SETTINGS.shortcutButtonTapAction),
@@ -86,6 +88,7 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
                                    static_cast<HomeButtonAction>(SETTINGS.shortcutButtonLongPressAction));
     if (homeAction == HomeButtonAction::Ignore) homeAction = shortcutAction;
   }
+  if (!gpio.isPressed(HalGPIO::BTN_CONFIRM)) shortcutLongFired = false;
 #endif
   powerSleepFrame = false;
   powerSingleClickFrame = false;
@@ -174,6 +177,30 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
   }
 }
 
+void MappedInputManager::updatePick() const {
+  picked = ButtonPick::Key::None;
+  if (!picking) {
+    buttonPick.reset();
+    return;
+  }
+  resetHomeButtonInput();
+  const bool shortcut = BoardConfig::isMetalioEInk4Plus();
+  // Power and Down together take a screenshot.
+  picked = buttonPick.update(
+      isPowerHeld(), {gpio.wasPressed(HalGPIO::BTN_UP), gpio.wasReleased(HalGPIO::BTN_UP)},
+      {gpio.wasPressed(HalGPIO::BTN_DOWN), gpio.wasReleased(HalGPIO::BTN_DOWN)},
+      {shortcut && gpio.wasPressed(HalGPIO::BTN_CONFIRM), shortcut && gpio.wasReleased(HalGPIO::BTN_CONFIRM)});
+  if (gpio.hasHomeKey() && wasSwipe() == SwipeDir::None && (gpio.wasHomeKeyTapped() || gpio.wasHomeKeyLongPressed())) {
+    picked = ButtonPick::Key::Home;
+    HalHaptics::feedback(SETTINGS.vibration != CrossPointSettings::VIBRATION_OFF, true, SETTINGS.hapticIntensity);
+  }
+  // A shared Confirm and Power key keeps its own job.
+  if (BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmPowerHold && wasShortPowerReleased()) {
+    consumePowerGesture();
+    picked = ButtonPick::Key::Power;
+  }
+}
+
 bool MappedInputManager::isNavDirectionSwapped() const {
   const auto orientation = renderer.getOrientation();
   return (gpio.hasTouch() || SETTINGS.frontButtonFollowOrientation) &&
@@ -244,9 +271,11 @@ bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint
       // Logical Right maps to user-configured front button.
       return (gpio.*fn)(SETTINGS.frontButtonRight);
     case Button::Up:
+      if (picking) return false;
       // Side buttons remain fixed for Up/Down.
       return (gpio.*fn)(HalGPIO::BTN_UP);
     case Button::Down:
+      if (picking) return false;
       // Side buttons remain fixed for Up/Down.
       return (gpio.*fn)(HalGPIO::BTN_DOWN);
     case Button::Power:
@@ -492,8 +521,10 @@ bool MappedInputManager::wasHomeGesture() const {
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   if (remoteInput.button == RemoteButton::Home) return true;
 #endif
-  return gpio.hasHomeKey() ? homeAction == HomeButtonAction::Home : wasBottomEdgeUpSwipe();
+  return homeAction == HomeButtonAction::Home || wasHomeSwipe();
 }
+
+bool MappedInputManager::wasHomeSwipe() const { return wasBottomEdgeUpSwipe(); }
 
 bool MappedInputManager::wasLightPanelGesture() const { return wasTopEdgeDownSwipe(); }
 

@@ -10,12 +10,13 @@
 #include "activities/reader/TocRowWindow.h"
 
 // Kaft "Book details": under a header that holds the Information / Chapters control, either one row
-// per fact the book carries (title, author, status, file name, language, series, ISBN, ASIN; rows with
-// no value are left out) or the book's chapters, in the reader's chapter list rows (TocRowWindow).
-// Chapter rows only show; tapping one does nothing.
+// per fact the book carries (title, author, status, file name, language, series, ISBN, ASIN, and the
+// start of its description, which a tap opens in full; rows with no value are left out) or the
+// book's chapters, in the reader's chapter list rows (TocRowWindow). Tapping a chapter does nothing.
+// The title and the number in the series can be changed; the result is cancelled when neither was.
 class BookDetailsActivity final : public UiListActivity {
  public:
-  BookDetailsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string path, std::string title,
+  BookDetailsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string path, std::string ownTitle,
                       std::string author);
 
   void onEnter() override;
@@ -25,11 +26,14 @@ class BookDetailsActivity final : public UiListActivity {
   freeink::ui::ListNav& activeNav() override { return chapters ? chaptersNav : nav; }
   bool handleCustomInput() override;
   void buildScreen(UiScreen& screen) override;
-  void activateIndex(int) override {}
+  void activateIndex(int index) override;
   const char* headerTitle() const override;
   void drawChrome() override;
   UIIcon rowIcon(int index) const override;
   bool rowValueMedium(int) const override { return true; }
+  UIIcon rowTrailingIcon(int index) const override;
+  uint8_t rowSubtitleLines() const override;
+  void onBackButton() override;
   bool themedPartialRow() const override { return true; }
 
  private:
@@ -37,15 +41,27 @@ class BookDetailsActivity final : public UiListActivity {
     const char* label;
     std::string value;
     bool inSeries = false;  // the indented "Book in series" row
+    std::string excerpt;    // two lines under the label
+    enum class Edit : uint8_t { None, Title, Number };
+    Edit edit = Edit::None;  // what a tap changes
   };
 
   void collect();
+  void bindItems();
+  void setRow(Row::Edit edit, std::string value);
+  void editTitle();
+  void editNumber();
   void showChapters(bool show);
 
   std::string path;
-  std::string title;
+  std::string ownTitle;  // the book's own
+  std::string title;     // as shown: the typed one, if any
   std::string author;
+  std::string series;
+  bool changed = false;
   std::vector<Row> rows;
+  std::string description;  // plain text or HTML, as the book has it; its row is the last one
+  bool descriptionHtml = false;
   std::vector<freeink::ui::ListItem> items;
   BaseTheme::SegmentedHeaderLayout headerHits;  // written by the render task
   bool chapters = false;                        // the Chapters tab is showing

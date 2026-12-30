@@ -12,6 +12,7 @@
 
 #include "KaftTheme.h"
 #include "components/MaskIcon.h"
+#include "components/icons/controlCenterIcons.h"
 #include "components/icons/kaftIcons.h"
 #include "fontIds.h"
 
@@ -26,15 +27,15 @@ constexpr int SUBTITLE_LEVEL = KaftShade::SECONDARY;  // text/secondary
 
 int D(const GfxRenderer& r, const int px) { return designToLogical(r, px); }
 
-// Options that delete or forget something get a trash icon before the label.
+// Options that delete or forget something get a trash icon before the label, a new series a plus.
 // Matched by label so the shared OptionPopup needs no flag; callers pass the
 // bare tr(STR_DELETE) / tr(STR_FORGET_BUTTON) / tr(STR_CLEAR_BUTTON) (the reading cache) /
 // tr(STR_REMOVE_FROM_DEVICE) (the book sheet).
-bool isDeleteAction(const std::string& label) {
+const MaskArt* optionIcon(const std::string& label) {
   for (const char* text : {tr(STR_DELETE), tr(STR_FORGET_BUTTON), tr(STR_CLEAR_BUTTON), tr(STR_REMOVE_FROM_DEVICE)}) {
-    if (label == text) return true;
+    if (label == text) return &icon_k_trash;
   }
-  return false;
+  return label == tr(STR_NEW_SERIES) ? &icon_cc_plus : nullptr;
 }
 
 struct Header {
@@ -117,12 +118,8 @@ void KaftTheme::drawOptionPicker(const GfxRenderer& renderer, const OptionPicker
   const int radius = D(renderer, 8);
   const Rect& sheet = layout.sheet;
 
-#if CROSSPOINT_GRAY_UI
-  // Everything above the sheet, status bar included, gets a 30% veil.
-  if (veil && renderer.isGrayFrame()) renderer.veilGray(0, 0, W, sheet.y, 300);
-#else
-  (void)veil;
-#endif
+  // Everything above the sheet, status bar included, is dimmed with black dots.
+  if (veil) renderer.veilDots(0, 0, W, sheet.y);
   renderer.fillRect(sheet.x, sheet.y, sheet.width, sheet.height, false);
 
   const int x = l + pad;
@@ -156,7 +153,7 @@ void KaftTheme::drawOptionPicker(const GfxRenderer& renderer, const OptionPicker
     const bool current = index == spec.current;
     kaftPlate(renderer, rc, radius, true, true, current);
     const int textY = rc.y + (rc.height - renderer.getLineHeight(PILL_FONT)) / 2;
-    if (isDeleteAction(spec.options[index])) {
+    if (const MaskArt* art = optionIcon(spec.options[index])) {
       // 18 px icon, 4 px gap, label: centred as one group.
       const int icon = D(renderer, 18);
       const int gap = D(renderer, 4);
@@ -164,7 +161,8 @@ void KaftTheme::drawOptionPicker(const GfxRenderer& renderer, const OptionPicker
                                                        labelWidth - icon - gap, EpdFontFamily::BOLD);
       const int groupW = icon + gap + renderer.getTextWidth(PILL_FONT, label.c_str(), EpdFontFamily::BOLD);
       const int gx = rc.x + (rc.width - groupW) / 2;
-      drawMaskArt(renderer, icon_k_trash, KAFT_ICON_SRC, gx, rc.y + (rc.height - icon) / 2, icon, !current);
+      drawMaskArt(renderer, *art, art == &icon_cc_plus ? CC_ICON_SRC : KAFT_ICON_SRC, gx, rc.y + (rc.height - icon) / 2,
+                  icon, !current);
       renderer.drawText(PILL_FONT, gx + icon + gap, textY, label.c_str(), !current, EpdFontFamily::BOLD);
     } else {
       const std::string label =
@@ -178,21 +176,10 @@ void KaftTheme::drawOptionPicker(const GfxRenderer& renderer, const OptionPicker
     }
   }
 
-  // Scroll thumb at the sheet's right edge, inside the side padding.
+  // Beside the pills, at the sheet's right edge.
   if (layout.visible < spec.optionCount) {
-    const int barW = D(renderer, 3);
-    const int trackY = layout.option[0].y;
-    const int trackH = layout.option[layout.visible - 1].y + layout.option[layout.visible - 1].height - trackY;
-    const int barX = W - rt - (pad + barW) / 2;
-    const int thumbH = std::max(barW, trackH * layout.visible / spec.optionCount);
-    const int thumbY = trackY + (trackH - thumbH) * spec.first / (spec.optionCount - layout.visible);
-#if CROSSPOINT_GRAY_UI
-    if (renderer.isGrayFrame()) {
-      renderer.fillRoundedRect(barX, trackY, barW, trackH, barW / 2, Color::LightGray);
-      renderer.fillRoundedRect(barX, thumbY, barW, thumbH, barW / 2, Color::DarkGray);
-      return;
-    }
-#endif
-    renderer.fillRect(barX, thumbY, barW, thumbH, true);
+    const int top = layout.option[0].y;
+    const Rect& last = layout.option[layout.visible - 1];
+    kaftScrollThumb(renderer, W - rt, top, last.y + last.height - top, spec.optionCount, layout.visible, spec.first);
   }
 }

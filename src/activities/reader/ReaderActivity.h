@@ -8,6 +8,7 @@
 #include "EndOfBookOptions.h"
 #include "ReaderSession.h"
 #include "activities/Activity.h"
+#include "util/SideSwipe.h"
 
 class ReaderActivity : public Activity {
   friend class ActivityManager;  // turns pages for a Bluetooth remote (ActivityManager::remoteTurn)
@@ -54,6 +55,8 @@ class ReaderActivity : public Activity {
   virtual bool remoteShortcut(bool /*readerMenu*/) { return false; }
   virtual bool isAtEndOfBook() const = 0;
   virtual void onReturnFromEndOfBook() {}
+  // The end of the book is a Kaft screen with grays, not a page.
+  bool wantsGrayFrame() const override { return isAtEndOfBook(); }
 
   virtual void renderBook() = 0;
   virtual void applyInitialOrientation();
@@ -61,17 +64,30 @@ class ReaderActivity : public Activity {
   // Small per-book state the Library reads without opening the book; on exit and sleep.
   virtual void cacheLibraryState() {}
 
+  // A finger sliding along a side of the page changes the light. True while it owns the touch.
+  bool handleSideSwipe();
+  // A slow slide keeps the processor at full speed.
+  bool preventAutoSleep() override { return sideSwipe.active(); }
   bool handleBackNavigation();
   /** True while the end-of-book suggestion menu is on screen and owning input. */
   bool endOfBookMenuActive() const;
   /** True while a toolbar, panel or menu over the page owns the device keys: a remote turn is refused. */
   virtual bool inputOverPage() const { return endOfBookMenuActive(); }
   bool handleEndOfBookMenu(bool suppressConfirmRelease = false);
+  // Kaft: makes one missing end screen cover on a quiet pass (no input). True when it took the pass.
+  bool makeEndOfBookCover();
   bool handleEndOfBookPageTurn(bool prevTriggered, bool nextTriggered);
   void clearEndOfBookOptionsIfNeeded();
   void disableFastInitialRefresh();
   void notePageTurn(bool forward, bool succeeded);
   void flushReaderSession();
+
+ private:
+  SideSwipe sideSwipe;
+  bool sideSwipeChanged = false;
+  uint8_t sideSwipeRestore = 0;  // the brightness before this swipe, kept when it turns the light off
+  void moveSideSwipe(int x, int y);
+  void endSideSwipe();
 
  public:
   ~ReaderActivity() override = default;
@@ -88,4 +104,5 @@ class ReaderActivity : public Activity {
   bool isReaderActivity() const final { return true; }
   bool acceptsRemoteInput() const final { return pageRendered.load(std::memory_order_acquire); }
   bool handleForcedRefresh() final;
+  void onUsbStateChanged() override {}  // only EPUB pages have a status bar
 };

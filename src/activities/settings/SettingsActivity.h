@@ -18,16 +18,13 @@ enum class SettingType { TOGGLE, ENUM, ACTION, VALUE, STRING };
 enum class SettingAction {
   None,
   ClockSettings,
-  KOReaderSync,
-  OPDSBrowser,
-  Network,
-  Bluetooth,
   ClearCache,
   RefreshLibrary,
+  BooksFolder,
+  HiddenBooks,
   CheckForUpdates,
   SdFirmwareUpdate,
   Language,
-  Plugins,
   KeyboardLayouts,
   UiFont,
   UiFontScale,
@@ -209,6 +206,7 @@ class SettingsActivity final : public UiListActivity {
 
   const SettingsSection section;
   const SettingsGroup group;
+  const bool openClock;  // go on to the Clock screen right away
   std::vector<SettingInfo> settings;
 
   // The clear cache confirmation and the UI font error message.
@@ -224,6 +222,8 @@ class SettingsActivity final : public UiListActivity {
   // Warmth in the Auto warmth header; the schedule can move it while the screen is open.
   std::atomic<uint8_t> shownWarmth_{0};
 
+  char nightHours_[40]{};  // under Night mode at night
+
   // Choice made on a radio list, applied when it returns (-1 = none).
   int pendingChoice_ = -1;
   std::vector<std::string> fontChoices_;
@@ -233,17 +233,18 @@ class SettingsActivity final : public UiListActivity {
   void rebuildSettings();
   void rebuildRowItems();
   void activateSetting(int index);
-  // `defaultIndex` marks that row with "Default" (-1 = none).
+  // `defaultIndex` marks that row with "Default" (-1 = none). `subtitles`: a smaller line under a row.
   void openChoice(StrId title, std::vector<StrId> labels, int current, std::function<void(int)> apply,
-                  int defaultIndex = -1);
+                  int defaultIndex = -1, std::vector<std::string> subtitles = {});
   void openGroup(SettingsGroup target);
   void applyUiFont(int choice);
   void applyUiFontScale(int choice);
+  void refreshLibrary();
+  void chooseBooksFolder();
   void openValueChoice(const SettingInfo& setting);
   void openSleepTimeoutPicker();
   void confirmClearCache();
   void clearReadingCache();
-  void syncQuickResumeTimeoutForSleepScreen(bool sleepScreenChanged, bool quickResumeTimeoutChanged);
   bool hasFooterButton() const;
   std::string settingValueText(const SettingInfo& setting) const;
 
@@ -258,7 +259,7 @@ class SettingsActivity final : public UiListActivity {
 
  public:
   SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, SettingsSection section,
-                   SettingsGroup group = SettingsGroup::Root);
+                   SettingsGroup group = SettingsGroup::Root, bool openClock = false);
   void onEnter() override;
   void render(RenderLock&& lock) override;
 };

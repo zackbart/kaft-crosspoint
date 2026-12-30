@@ -335,6 +335,14 @@ void Epub::discoverCssFilesFromZip(ZipFile* sharedZip) {
   }
 }
 
+// Only indexing reads these. If they stay allocated while the book is open, they split the largest
+// free heap block. Swap, because clear() keeps the buffer.
+void Epub::releaseIndexingLists() {
+  std::vector<std::string>().swap(cssFiles);
+  std::string().swap(tocNcxItem);
+  std::string().swap(tocNavItem);
+}
+
 CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existingCacheStatus) const {
   // Maximum CSS file size we'll attempt to parse (uncompressed)
   // Larger files risk memory exhaustion on ESP32
@@ -591,6 +599,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
           bookMetadataCache.reset();
           cssParseResult = parseCssFiles(cacheStatus);
         }
+        releaseIndexingLists();
         bookMetadataCache.reset();
         bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
         if (!bookMetadataCache || !bookMetadataCache->load()) {
@@ -719,6 +728,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     }
   }
 
+  releaseIndexingLists();
+
   // Reload the cache from disk so it's in the correct state
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
   if (!bookMetadataCache || !bookMetadataCache->load()) {
@@ -766,8 +777,9 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
   return true;
 }
 
-bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
+bool Epub::loadSyncMetadata(SyncMetadata& metadata, std::string* description) {
   metadata = {};
+  if (description) description->clear();
 
   ZipFile zip(filepath);
   if (!zip.open()) {
@@ -789,6 +801,7 @@ bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
 
   const std::string basePath = contentOpfFilePath.substr(0, contentOpfFilePath.find_last_of('/') + 1);
   ContentOpfParser parser(cachePath, basePath, contentOpfSize, nullptr, true);
+  parser.description = description;
   if (!parser.setup()) {
     zip.close();
     return false;
@@ -798,6 +811,8 @@ bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
   zip.close();
   if (!read) return false;
 
+  metadata.title = utf8ComposeNfc(parser.title);
+  metadata.author = utf8ComposeNfc(parser.author);
   metadata.isbn = std::move(parser.isbn);
   metadata.asin = std::move(parser.asin);
   metadata.series = std::move(parser.series);

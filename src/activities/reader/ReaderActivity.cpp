@@ -2,6 +2,8 @@
 
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
+#include <HalFrontlight.h>
+#include <HalGPIO.h>
 #include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
@@ -22,7 +24,10 @@
 #include "components/FocusVisibility.h"
 #include "components/UITheme.h"
 #include "sync/ReadingSessionLog.h"
+#include "util/AutoWarmth.h"
+#include "util/LightSteps.h"
 #include "util/PluginEvents.h"
+#include "util/SlideSwitch.h"
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
@@ -44,7 +49,7 @@ std::unique_ptr<ReaderActivity> ReaderActivity::create(GfxRenderer& renderer, Ma
 #if CROSSPOINT_GRAY_UI
     // Kaft's anti-aliased pages are gray frames, as the screen before them is:
     // the first one needs no clean flash.
-    fast = fast || (UITheme::getInstance().isKaft() && SETTINGS.textAntiAliasing);
+    fast = fast || UITheme::getInstance().isKaft();
 #endif
     activity = makeUniqueNoThrow<EpubReaderActivity>(renderer, mappedInput, std::move(path), fast);
   }
@@ -108,7 +113,9 @@ void ReaderActivity::rememberBookOnceRendered() {
 }
 
 void ReaderActivity::onExit() {
+  endSideSwipe();
   Activity::onExit();
+  renderer.leaveBookPage();
   focusvis::setShown(false);  // page-turn buttons are not list navigation
 
   // The first page can finish rendering after the last reader loop.
@@ -221,6 +228,9 @@ bool ReaderActivity::handleEndOfBookMenu(const bool suppressConfirmRelease) {
       return true;
     case EndOfBookOptions::Action::LastPage:
       onReturnFromEndOfBook();
+#if CROSSPOINT_GRAY_UI
+      disableFastInitialRefresh();  // the first page cleans the screen's grays
+#endif
       requestUpdate();
       return true;
     case EndOfBookOptions::Action::Redraw:
@@ -231,6 +241,28 @@ bool ReaderActivity::handleEndOfBookMenu(const bool suppressConfirmRelease) {
   }
 
   return false;
+}
+
+// One book per pass, like the Library's covers: input between books stays live, and the
+// screen redraws once when the last is made.
+bool ReaderActivity::makeEndOfBookCover() {
+  if (!isAtEndOfBook() || !endOfBookOptionsReady.load(std::memory_order_acquire) ||
+      !endOfBookOptions->coverWorkPending()) {
+    return false;
+  }
+  int x = 0;
+  int y = 0;
+  if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() || mappedInput.isScreenTouchHeld(x, y) ||
+      mappedInput.hasRemoteClick() || gpio.rawInputActive()) {
+    return false;
+  }
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return false;
+  if (endOfBookOptions->makeNextCover()) {
+    lock.unlock();
+    requestUpdate();
+  }
+  return true;
 }
 
 bool ReaderActivity::handleEndOfBookPageTurn(const bool prevTriggered, const bool nextTriggered) {
@@ -248,28 +280,92 @@ bool ReaderActivity::handleEndOfBookPageTurn(const bool prevTriggered, const boo
   return true;
 }
 
+void ReaderActivity::moveSideSwipe(const int x, const int y) {
+  const int steps = sideSwipe.move(x, y, renderer.getScreenWidth(), renderer.getScreenHeight(), [](const auto side) {
+    if (side == SideSwipe::Side::Left)
+      return Frontlight.isOn() || !slideSwitchOwnsLight() ? lightsteps::BRIGHTNESS_COUNT : 0;
+    // Nothing to see while the light is off, and nothing to set while the auto warmth schedule does.
+    return Frontlight.isOn() && Frontlight.hasColorTemperature() && autowarmth::target() < 0
+               ? 100 / lightsteps::WARMTH_STEP + 1
+               : 0;
+  });
+  if (steps == 0) return;
+  const bool up = steps > 0;
+  int left = std::abs(steps);
+  if (sideSwipe.activeSide() == SideSwipe::Side::Right) {
+    uint8_t warmth = Frontlight.warmth();
+    while (left-- > 0) warmth = lightsteps::nextWarmth(warmth, up);
+    if (warmth == Frontlight.warmth()) return;
+    Frontlight.setWarmth(warmth);
+    SETTINGS.frontlightWarmth = warmth;
+  } else {
+    // 0% is the light off, except where a slide switch turns it on and off.
+    const uint8_t now = Frontlight.isOn() ? Frontlight.brightness() : 0;
+    uint8_t next = now;
+    while (left-- > 0) next = lightsteps::nextBrightness(next, up);
+    if (slideSwitchOwnsLight()) next = std::max(lightsteps::MIN_LIT, next);
+    if (next == now) return;
+    if (!sideSwipeChanged) sideSwipeRestore = std::max(lightsteps::MIN_LIT, Frontlight.brightness());
+    // Off first: a light going out doesn't jump to the level it keeps for when it comes back on.
+    if (next == 0) Frontlight.setOn(false);
+    SETTINGS.frontlightBrightness = next > 0 ? next : sideSwipeRestore;
+    Frontlight.setBrightness(SETTINGS.frontlightBrightness);
+    if (next > 0) Frontlight.setOn(true);
+    SETTINGS.frontlightOn = next > 0 ? 1 : 0;
+  }
+  sideSwipeChanged = true;
+}
+
+// Saved once, when the finger is lifted.
+void ReaderActivity::endSideSwipe() {
+  if (sideSwipeChanged) {
+    SETTINGS.saveToFile();
+    sideSwipeChanged = false;
+  }
+  sideSwipe.reset();
+}
+
+bool ReaderActivity::handleSideSwipe() {
+  if (!SETTINGS.sideSwipes || !SETTINGS.touchReaderControls || !mappedInput.hasTouch() || !Frontlight.present()) {
+    return false;
+  }
+  int x = 0;
+  int y = 0;
+  if (mappedInput.isScreenTouchHeld(x, y)) {
+    moveSideSwipe(x, y);
+    return sideSwipe.active();
+  }
+  // A flick can be over before the finger was seen moving: its two ends tell the same.
+  int endX = 0;
+  int endY = 0;
+  if (mappedInput.swipeEnds(x, y, endX, endY)) {
+    if (sideSwipe.idle()) moveSideSwipe(x, y);
+    moveSideSwipe(endX, endY);
+  }
+  const bool ours = sideSwipe.active();
+  endSideSwipe();
+  return ours;
+}
+
 void ReaderActivity::loop() {
   rememberBookOnceRendered();
   clearEndOfBookOptionsIfNeeded();
   if (handleEndOfBookMenu()) return;
+  if (makeEndOfBookCover()) return;
+  if (!isAtEndOfBook() && handleSideSwipe()) return;
   if (handleFormatInput()) return;
   if (handleBackNavigation()) return;
 
   const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput);
-  auto [prevTriggered, nextTriggered, fromTilt] = ReaderUtils::detectPageTurn(mappedInput);
+  auto [prevTriggered, nextTriggered] = ReaderUtils::detectPageTurn(mappedInput);
   prevTriggered = prevTriggered || touch.prev;
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) return;
   if (handleEndOfBookPageTurn(prevTriggered, nextTriggered)) return;
 
-  const unsigned long heldMs = (touch.prev || touch.next) ? touch.heldMs : mappedInput.getHeldTime();
-  const bool skip =
-      !fromTilt && SETTINGS.longPressButtonBehavior == SETTINGS.CHAPTER_SKIP && heldMs >= ReaderUtils::SKIP_HOLD_MS;
-
-  const bool changed = skip ? skipPages(prevTriggered ? -10 : 10) : pageTurn(!prevTriggered);
-  // A skip is navigation, not reading: it never counts toward session dwell.
-  notePageTurn(!skip && !prevTriggered, changed);
-  if (changed && touch.tapped()) haptic_feedback::touchAction(skip);
+  const bool changed = pageTurn(!prevTriggered);
+  notePageTurn(!prevTriggered, changed);
+  if (changed && touch.tapped()) haptic_feedback::touchAction();
   requestUpdate();
 }
 

@@ -44,6 +44,11 @@ class ActivityManager {
 
   void exitActivity(const RenderLock& lock);
 
+  // An OptionPopup sheet is open on the screen the control panel opens over, or was when it closed:
+  // the next render first draws that screen without its sheet. Guarded by RenderLock.
+  bool redrawUnderSheet = false;
+  void drawUnderSheet(RenderLock& lock);
+
   // Pending activity to be launched on next loop iteration
   std::unique_ptr<Activity> pendingActivity;
   enum class PendingAction { None, Push, Pop, Replace, ReplaceForSleep };
@@ -65,6 +70,10 @@ class ActivityManager {
   // Whether to trigger a render after the current loop()
   // This variable must only be set by the main loop, to avoid race conditions
   std::atomic<bool> requestedUpdate{false};
+#if CROSSPOINT_GRAY_UI
+  // loop() asks the render task for GfxRenderer::settleSoftEdges() instead of a render.
+  std::atomic<bool> settleRequested{false};
+#endif
 
   // Counts screen changes, so the Bluetooth page turner can tell one visit of a book from the next.
   // Written by the main loop under RenderLock; the render task captures it under that lock.
@@ -88,12 +97,13 @@ class ActivityManager {
   void goToUsbDrive();
   // openSection jumps straight into one group (End = the section list).
   void goToSettings(SettingsSection openSection = SettingsSection::End);
+  void goToClockSettings();  // the Clock screen, with Settings and General under it
   void goToFileBrowser(std::string path = {});
   void goToLibrary();
   void goToBrowser();
   void goToPlugins();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
-  bool goToSleep(bool fromTimeout = false);
+  bool goToSleep();
   void goToBoot();
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                              MessageIcon icon = MessageIcon::None);
@@ -103,12 +113,18 @@ class ActivityManager {
   // This will move current activity to stack instead of deleting it
   void pushActivity(std::unique_ptr<Activity>&& activity);
 
+  // Opens the control panel, the only way to do so. A menu or sheet that is open now is hidden
+  // while the panel is up and comes back when it closes.
+  void openControlPanel();
+
   // Remove the currentActivity, returning the last one on stack
   // Note: if popActivity() on last activity on the stack, we will goHome()
   void popActivity();
 
   bool preventAutoSleep() const;
   bool requiresExclusiveStorageLoop() const;
+  // When Home is the screen under the current one: closes what is open on it and returns true.
+  bool resetHomeBelow();
   bool isReaderActivity() const;
   // Bluetooth page turner (lib/BlePageTurner): the book in front, whether it has painted a page, and
   // a page or chapter turn from a remote. False when no book in front took the turn.
@@ -122,6 +138,8 @@ class ActivityManager {
   // A remote button mapped to the reader menu (true) or to a new clipping (false).
   bool remoteShortcut(bool readerMenu);
   bool handleForcedRefresh();
+  // The cable went in or out: the screen in front redraws its battery.
+  void usbStateChanged();
   bool skipLoopDelay() const;
   ScreenshotInfo getScreenshotInfo() const;
   void prepareForSleep();

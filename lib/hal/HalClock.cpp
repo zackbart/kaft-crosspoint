@@ -8,6 +8,9 @@
 HalClock halClock;  // Singleton instance
 
 void HalClock::begin() {
+  // The first clock read allocates ESP-IDF's time locks and never frees them. Do it here, before
+  // the heap fills up, not in the first XML parse of a book.
+  (void)time(nullptr);
   _available = _sdkRtc.begin();
   LOG_INF("CLK", _available ? "SDK RTC found" : "RTC not found");
 }
@@ -85,6 +88,39 @@ bool HalClock::formatTime(char* buf, size_t bufSize, bool use12Hour) const {
   return true;
 }
 
+bool HalClock::setUtc(const time_t utc) {
+  if (!_available) return false;
+  struct tm timeinfo;
+  gmtime_r(&utc, &timeinfo);
+
+  Rtc::DateTime dt;
+  dt.year = static_cast<uint16_t>(timeinfo.tm_year + 1900);
+  dt.month = static_cast<uint8_t>(timeinfo.tm_mon + 1);
+  dt.day = static_cast<uint8_t>(timeinfo.tm_mday);
+  dt.hour = static_cast<uint8_t>(timeinfo.tm_hour);
+  dt.minute = static_cast<uint8_t>(timeinfo.tm_min);
+  dt.second = static_cast<uint8_t>(timeinfo.tm_sec);
+  dt.weekday = static_cast<uint8_t>(timeinfo.tm_wday);
+  // One retry: on the Metalio Plus the shared I2C bus has NACKed this write
+  // while WiFi was busy.
+  bool ok = _sdkRtc.set(dt);
+  if (!ok) {
+    delay(10);
+    ok = _sdkRtc.set(dt);
+  }
+  if (ok) {
+    _cachedUtc = epochFromUtc(dt);
+    _hasCachedTime = true;
+    _lastReadMs = millis();  // the chip now holds this reading
+    _lastPollMs = 0;
+    LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", dt.year, dt.month, dt.day, dt.hour, dt.minute,
+            dt.second);
+  } else {
+    LOG_ERR("CLK", "RTC write failed");
+  }
+  return ok;
+}
+
 bool HalClock::syncFromNTP() {
   if (!_available) return false;
 
@@ -101,37 +137,12 @@ bool HalClock::syncFromNTP() {
   if (tzBefore) snprintf(savedTz, sizeof(savedTz), "%s", tzBefore);
   configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
 
-  // Wait for SNTP sync to complete (up to 5 seconds)
-  constexpr int maxAttempts = 50;
+  // Wait for SNTP sync to complete (up to 8 seconds): lwIP holds the first request back for a random
+  // 0 to 5 seconds.
+  constexpr int maxAttempts = 80;
   for (int i = 0; i < maxAttempts; i++) {
     if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
-      time_t now = time(nullptr);
-      struct tm timeinfo;
-      gmtime_r(&now, &timeinfo);
-
-      Rtc::DateTime dt;
-      dt.year = static_cast<uint16_t>(timeinfo.tm_year + 1900);
-      dt.month = static_cast<uint8_t>(timeinfo.tm_mon + 1);
-      dt.day = static_cast<uint8_t>(timeinfo.tm_mday);
-      dt.hour = static_cast<uint8_t>(timeinfo.tm_hour);
-      dt.minute = static_cast<uint8_t>(timeinfo.tm_min);
-      dt.second = static_cast<uint8_t>(timeinfo.tm_sec);
-      dt.weekday = static_cast<uint8_t>(timeinfo.tm_wday);
-      // One retry: on the Metalio Plus the shared I2C bus has NACKed this write
-      // while WiFi was busy.
-      bool ok = _sdkRtc.set(dt);
-      if (!ok) {
-        delay(10);
-        ok = _sdkRtc.set(dt);
-      }
-      if (ok) {
-        _cachedUtc = epochFromUtc(dt);
-        _hasCachedTime = true;
-        _lastReadMs = millis();  // the chip now holds this reading
-        _lastPollMs = 0;
-        LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", dt.year, dt.month, dt.day, dt.hour, dt.minute,
-                dt.second);
-      }
+      const bool ok = setUtc(time(nullptr));
       setTimezone(savedTz);
       return ok;
     }

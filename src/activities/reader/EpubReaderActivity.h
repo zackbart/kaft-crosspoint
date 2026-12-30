@@ -75,17 +75,37 @@ class EpubReaderActivity final : public ReaderActivity {
 
   // Reader menu sheet (ReaderToolbarUi). Toolbar is the main sheet; the others
   // are sub-sheets that replace it in place. Typography, Spacing and Advanced
-  // are text settings sheets; their option sheets sit under them (FontSize and
-  // FontWeight under Typography, the Spacing rows under Spacing, Publisher and
-  // the image and dictionary sheets under Advanced). AutoTurn and PageTurning
+  // are text settings sheets; their option sheets sit under them (FontSize,
+  // FontWeight, WordSpacing and LetterSpacing under Typography, the Spacing rows under Spacing, Publisher and
+  // the dictionary sheet under Advanced). AutoTurn and PageTurning
   // sit under More; PageTurnOption is one of the PageTurning option sheets
   // (kPageTurnOptions, indexed by pageTurnOption). StatusBar sits under Advanced
   // and StatusBarOption is one of its option sheets (kStatusBarOptions, indexed
   // by statusBarOption).
   enum class Overlay {
-    None, Toolbar, Navigation, GoToPercent, Typography, Spacing, Advanced, More, AutoTurn, Font,
-    FontSize, FontWeight, Orientation, LineHeight, WordSpacing, LetterSpacing, Indent, Alignment, Margin, Publisher,
-    ImageDisplay, Dictionary, PageTurning, PageTurnOption, StatusBar, StatusBarOption
+    None,
+    Toolbar,
+    Navigation,
+    GoToPercent,
+    Typography,
+    Spacing,
+    Advanced,
+    More,
+    AutoTurn,
+    Font,
+    FontSize,
+    FontWeight,
+    Orientation,
+    LineHeight,
+    WordSpacing,
+    LetterSpacing,
+    Alignment,
+    Margin,
+    Dictionary,
+    PageTurning,
+    PageTurnOption,
+    StatusBar,
+    StatusBarOption
   };
   // Written by the loop task and read by the render task, which paints the
   // overlay as soon as it sees it open.
@@ -98,7 +118,7 @@ class EpubReaderActivity final : public ReaderActivity {
   // pickerPage -1 = the page holding the current choice.
   int spacingPage = 0;  // Spacing & layout; kept while its option sheets are open
   int settingsPage = 0;   // Font and Advanced settings sheets
-  int pickerPage = -1;  // Font picker, Text alignment, Publisher fonts, and the other pickers
+  int pickerPage = -1;    // Navigation, Font picker, Text alignment, and the other pickers
   int pageTurningPage = 0;  // Page turning sheet; kept while its option sheets are open
   int pageTurnOption = 0;   // which PageTurning option sheet PageTurnOption shows
   int statusBarPage = 0;    // Status bar sheet; kept while its option sheets are open
@@ -123,6 +143,9 @@ class EpubReaderActivity final : public ReaderActivity {
   // overlay, letting panel->toolbar steps restore the page without a full
   // re-render. Discarded on close / whenever the page under the overlay changes.
   bool overlayPageStored = false;
+  // What the page snapshot was made for when the control panel hid the overlay.
+  uint8_t hiddenInverted = 0;
+  GfxRenderer::Orientation hiddenOrientation = GfxRenderer::Orientation::Portrait;
   // Counts the overlay paints renderBook() makes after rendering a page. It
   // tells openOverlay() that the render task painted the overlay it was
   // opening while it waited for the RenderLock.
@@ -227,6 +250,8 @@ class EpubReaderActivity final : public ReaderActivity {
   // The page drawn before a chapter build (PSRAM), so a message shown during the build can be
   // painted over it: the build lends the framebuffer and returns it white.
   uint8_t* buildPageSnapshot = nullptr;
+  bool openingScreenKept = false;  // statusline::keepScreen holds the screen this book opened from
+  void dropOpeningScreen();
   void takeBuildPageSnapshot();
   void dropBuildPageSnapshot();
   static constexpr size_t RENDER_MIN_FREE_HEAP = 24 * 1024;
@@ -238,6 +263,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void showBuildPopup();
   bool applyDeferredReposition();
   void clearDeferredReposition();
+  void markFinishedAtEnd();
   bool pageTurnLocked(bool isForward);  // Caller holds RenderLock.
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
@@ -258,6 +284,8 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pageShownWithGrays = false;
   // The page's overlay gray pass redraws the status bar to lighten its track.
   bool statusBarOverlayTrack = false;
+  bool statusBarFlatGray = false;  // ... and that pass has the flat gray of menus
+  bool shownPageHasImages = false;
   void endOverlayGrayFrame();
   void openOverlay(Overlay target);
   void closeOverlayToPage();
@@ -360,8 +388,11 @@ class EpubReaderActivity final : public ReaderActivity {
   ~EpubReaderActivity() override;
 
   void loop() override;
+  void onUsbStateChanged() override;
   void prepareForSleep() override;
   void render(RenderLock&& lock) override;
+  void hideOverlay(const RenderLock& lock) override;
+  bool restoreOverlay() override;
 
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;
@@ -371,7 +402,7 @@ class EpubReaderActivity final : public ReaderActivity {
 
   bool skipLoopDelay() override;
   // Auto page turn is reading without input, so it must not trip the sleep timeout.
-  bool preventAutoSleep() override { return automaticPageTurnActive; }
+  bool preventAutoSleep() override { return automaticPageTurnActive || ReaderActivity::preventAutoSleep(); }
 
   ScreenshotInfo getScreenshotInfo() const override;
   CrossPointPosition getCurrentPosition() const;

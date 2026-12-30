@@ -155,9 +155,10 @@ void EpubReaderBookmarksActivity::startRename() {
 
   app.clearTapFlash();
   const int renameIndex = nav.selected;
-  auto keyboard =
-      makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RENAME_BOOKMARK), bookmarks[renameIndex].name,
-                                               BookmarkEntry::MAX_NAME_LENGTH, InputType::Text);
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(
+      renderer, mappedInput, tr(STR_RENAME_BOOKMARK),
+      bookmarks[renameIndex].name.empty() ? bookmarks[renameIndex].summary : bookmarks[renameIndex].name,
+      BookmarkEntry::MAX_NAME_LENGTH, InputType::Text);
   if (!keyboard) {
     LOG_ERR("EPB", "OOM: bookmark rename keyboard");
     return;
@@ -186,13 +187,11 @@ void EpubReaderBookmarksActivity::showBookmarkActions() {
   if (bookmarks.empty() || confirmPopup.isActive()) {
     return;
   }
-  const StrId options[] = {StrId::STR_OPEN, StrId::STR_RENAME, StrId::STR_DELETE};
-  confirmPopup.show(StrId::STR_BOOKMARKS, options, 3, 0, [this](const int idx) {
+  const StrId options[] = {StrId::STR_RENAME, StrId::STR_DELETE};
+  confirmPopup.show(StrId::STR_BOOKMARK_OPTION, options, 2, 0, [this](const int idx) {
     if (idx == 0) {
-      openSelectedBookmark();
-    } else if (idx == 1) {
       startRename();
-    } else if (idx == 2) {
+    } else if (idx == 1) {
       showDeleteConfirmation();
     }
   });
@@ -204,12 +203,10 @@ void EpubReaderBookmarksActivity::showDeleteConfirmation() {
     return;
   }
   confirmingDelete = true;
-  const char* options[] = {tr(STR_CANCEL), tr(STR_DELETE)};
-  confirmPopup.show(tr(STR_CONFIRM_DELETE_BOOKMARK), options, 2, 0, [this](int idx) {
+  const char* options[] = {tr(STR_DELETE)};
+  confirmPopup.show(tr(STR_CONFIRM_DELETE_BOOKMARK), options, 1, -1, [this](int) {
     confirmingDelete = false;
-    if (idx == 1) {
-      deleteSelectedBookmark();
-    }
+    deleteSelectedBookmark();
     requestUpdate();
   });
   requestUpdate();

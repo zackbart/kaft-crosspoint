@@ -8,6 +8,7 @@
 
 #include <algorithm>
 
+#include "BookTitleStore.h"
 #include "CrossPointSettings.h"
 #include "ProgressFile.h"
 #include "ReadStateStore.h"
@@ -16,6 +17,7 @@
 #include "XtcReaderChapterSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookChapterTitle.h"
 
 bool XtcReaderActivity::loadBook() {
   auto loadedXtc = makeUniqueNoThrow<Xtc>(bookPath, "/.crosspoint");
@@ -75,7 +77,11 @@ XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
   const auto sb = SETTINGS.statusBarSpec();
   const int bookPageCount = static_cast<int>(xtc->getPageCount());
   const int bookPage = static_cast<int>(currentPage) + 1;
-  std::string title = sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::BOOK_TITLE ? xtc->getTitle() : "";
+  std::string title;
+  const bool bookAndChapter = sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::BOOK_AND_CHAPTER_TITLE;
+  if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::BOOK_TITLE || bookAndChapter) {
+    title = BOOK_TITLES.shown(bookPath, xtc->getTitle());
+  }
 
   if (!xtc->hasChapters()) {
     return StatusBarInfo{bookPage, bookPageCount, std::move(title)};
@@ -92,6 +98,10 @@ XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
 
   if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::CHAPTER_TITLE) {
     title = chapterIt->name.empty() ? tr(STR_UNNAMED) : chapterIt->name;
+  } else if (bookAndChapter) {
+    const std::string chapter = bookchapter::chapterPart(title, chapterIt->name);
+    if (!title.empty() && !chapter.empty()) title += bookchapter::SEPARATOR;
+    title += chapter;
   }
 
   return StatusBarInfo{static_cast<int>(currentPage - chapterIt->startPage) + 1,

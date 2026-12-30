@@ -17,7 +17,8 @@ namespace statusline {
 
 // Working: something is running (secondary gray). Note: a result or error (primary).
 enum class Tone : uint8_t { Working, Note };
-// Where show() paints: the header status row, or the reader's registered slot.
+// Where show() paints: the header status row, or the reader's registered slot. Reader falls back to
+// the header row while the screen still shows one (Library or reader menu, before the page is drawn).
 enum class Where : uint8_t { Header, Reader };
 
 // How long a note stays before the clock or title comes back.
@@ -38,9 +39,9 @@ bool expiredSinceDrawn();
 
 // Sets the message and paints it now over the screen on the panel: the strip is cleared, the text
 // drawn and the framebuffer shown with a fast refresh, which on the E-Ink 4 Plus only moves the
-// pixels that changed. For work that blocks the main loop. The caller holds the render lock (or
-// runs in render), as drawPopup required. Does nothing visible while the framebuffer is lent to a
-// chapter build. Themes without a status line (not Kaft) fall back to drawPopup.
+// pixels that changed. A header row also gets its Wi-Fi icon redrawn. For work that blocks the main loop. The caller
+// holds the render lock (or runs in render), as drawPopup required. Does nothing visible while the framebuffer is lent
+// to a chapter build. Themes without a status line (not Kaft) fall back to drawPopup.
 void show(GfxRenderer& renderer, const char* text, Tone tone = Tone::Working, Where where = Where::Header);
 
 // A framebuffer loan (chapter builds, progress mapping) hands the buffer back white, while the
@@ -50,6 +51,11 @@ void show(GfxRenderer& renderer, const char* text, Tone tone = Tone::Working, Wh
 // as a new screen is drawn.
 void keepScreen(GfxRenderer& renderer);
 void dropScreen();
+
+// What the framebuffer shows, told by the code that draws it: a screen with a header status row (in
+// the renderer's orientation at that moment), or a book page or other reader screen without one.
+void headerRowDrawn(const GfxRenderer& renderer);
+void bookPageDrawn();
 
 // The reader's slot, registered by EpubReaderActivity at each page layout.
 struct Slot {

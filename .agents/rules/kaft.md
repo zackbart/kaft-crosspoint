@@ -33,6 +33,9 @@ control does not help someone read, it should not be there.**
   fills the screen from top to bottom (chapters, the Unread and Finished
   shelves) scrolls instead, with no pager. A scroll step is one fast refresh,
   never a full one.
+- **One overlay at a time.** Menus, sheets and the control panel never stack. The
+  control panel hides an open menu or sheet and brings it back when it closes; a
+  sheet opened from a sheet takes its place. Switching is one refresh.
 - **The book stays visible.** Reader settings sit over the book, and the book
   updates live as a setting changes, so the reader sees the result, not a
   preview.
@@ -47,7 +50,8 @@ control does not help someone read, it should not be there.**
   memory card, including variable fonts. Do not add bitmap
   fonts or `.cpfont` paths for Kaft features.
 - **Grays, not dither.** The panel has 16 gray levels. Icons, covers and text
-  edges use flat gray tones, never dither patterns.
+  edges use flat gray tones, never dither patterns. The one exception is the
+  sparse black dots that dim the page behind a menu, sheet or the control panel.
 - **Quiet, designed moments.** Boot, sleep and error screens are designed
   screens. Sleep shows the book cover first and does background work after.
 - **Sentence case everywhere.** UI strings, titles, buttons and docs:
@@ -66,13 +70,14 @@ the status line (`src/components/StatusLine.h`), described in
 - Show nothing for waits under 1 second, unless the work is known to be long.
 - One fixed spot: the centre of the header status row on main UI screens (in
   place of the clock), the top margin above the first text line in the reader.
+  While a book opens over a screen with a status row, the clock's place.
   Never a box over the content.
 - Counts when the length is known ("Making covers · 3 of 10").
 - Instant actions confirm on the thing itself (the bookmark corner, the row),
   with no message.
 - Copy talks about the reader's own things ("Finding your books", "Preparing
   this chapter"), never "Loading" or "Indexing". Sentence case, short (about 20
-  characters), no ellipsis, no full stop.
+  characters), no ellipsis, no full stop. Only "Opening book…" has one.
 - Draw a message into the frame that is being drawn anyway (`statusline::set`);
   paint it on its own (`statusline::show`) only for work that blocks.
 - Show a full screen only when the person must act (choose, type) or on errors.
@@ -100,6 +105,10 @@ reason next to the code or in `THEME-NOTES.md`.
 - A full e-ink refresh takes about a second. Every extra refresh is visible
   and costs battery. Draw each change once; do not clear and redraw, and do
   not refresh for state the reader cannot see.
+- Before you change drawing, refreshes, waveforms or tap feedback, read
+  [docs/eink-refresh.md](../../docs/eink-refresh.md): the drawing rules, what each
+  reader does, how other e-ink software does it, and what was tried and turned
+  down. Add what you learn there.
 - Kaft targets the Metalio E-Ink 4 Plus (ESP32-S31, touch, 16 grays,
   PSRAM). Features may assume these. The X4 Pro (experimental) has 4 grays and
   a smaller screen; it gets fixes when they are cheap but does not block a
