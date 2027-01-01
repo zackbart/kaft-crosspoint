@@ -154,7 +154,7 @@ UI, .ttf fonts and touch. Only .ttf/.otf fonts are used.
   96 px file icon and "No files found" (`EmptyIcon::File`).
 - Library home (Figma "Library — reading now"): on Kaft the Library is the
   home screen (`ActivityManager::goHome`; `HomeActivity` is removed). `BaseTheme`
-  hooks `hasLibraryHeader` / `drawLibraryHeader` (logo, "Kaft"; on the right add books,
+  hooks `hasLibraryHeader` / `drawLibraryHeader` (logo, "Kaft"; on the right add books (article sync before it in builds with the queue),
   a divider one panel px thicker than the horizontal ones, as it reads lighter (`kaftGrayFill` keeps a line's
   thickness in whole design px whichever way it runs, plus `extraPx`), settings and the control panel last, where the reader has it), `drawSegmentedFooter` (Reading / Unread / Finished,
   40 px, in a 72 px band where the tab bar was) and `drawReadingShelf`
@@ -1413,19 +1413,40 @@ CROSSPOINT_SIM_WINDOW_SCALE=0.75 ~/.local/bin/pio run -e simulator_metalio_eink4
   Wi-Fi mode alias and the new grayscale capabilities to the pinned simulator.
   It reports the hardware-only Held refresh mode as unsupported.
 
-## Daily saved articles
+## Saved articles book
 
 Private builds with both `KAFT_HOME_SERVER` and `KAFT_READER_CATALOG_ID`
-check Reader on the first eligible sleep of each local day. The sleep path
-in `src/main.cpp` reuses the saved Wi-Fi join after progress sync.
-`src/util/DailyArticles.cpp` checks the Home catalog login or the matching
-sync login and fetches the compact RSS attachment through CrossPoint Sync.
-The server must use HTTPS with a chain to ISRG Root X1. Review
-`src/util/ReaderRoot.h` if the server changes certificate authority.
+keep one book, `Saved articles.epub` in the books folder, in step with the
+Reader service's unread list. `src/util/ArticleQueue.cpp` owns it.
 
-`DailyFeed.h` expects the Reader service's single-enclosure RSS format.
-The feed is capped at 1 KiB. Only a numeric range from the feed goes into
-the download URL. The EPUB streams to an SD staging file with a 4 MiB cap.
-The two requests share a 25-second cooperative deadline after the Wi-Fi join.
-`/.crosspoint/daily-articles` records the date and last saved timestamp after
-a successful download or an empty check. A failed check retries next sleep.
+It syncs from three places:
+
+- The sleep path in `src/main.cpp`, on the first sleep of each local day and
+  whenever an article was finished since the last sync.
+- The sync button in the library header (`LibraryHeaderLayout::articles`).
+- 8 AM, through `sleepclock::isMorningWake()`. Only the clock sleep screen
+  wakes the device on a timer, so other sleep screens have no 8 AM sync.
+
+Turning past an article's last page adds its id to
+`/.crosspoint/article-queue-finished`. Jumping between chapters does not count.
+The next sync sends those ids in the feed address, because CrossPoint Sync only
+passes GET requests, and deletes the file once the whole sync has worked.
+`/.crosspoint/article-queue` holds the last sync's date, the book's revision
+and its article ids, one per chapter.
+
+`ArticleFeed.h` parses the single-enclosure RSS feed, capped at 1 KiB. Only ids
+and a hex revision from it reach a request address. The book streams to an SD
+staging file with a 4 MiB cap before it replaces the old one, and the requests
+share a 25-second deadline after the Wi-Fi join. The swap moves the reading
+place, bookmarks and highlights to the articles' new chapter numbers. Bookmarks
+leave with their article; highlights keep their text. During the swap the state
+file holds an all-zero revision, so after a power cut the next sync downloads the
+book again, and until then no article is marked read from the wrong numbers.
+Usually only the reading place is lost; a cut just after the marks move can also
+drop or misplace bookmarks and highlight places.
+
+The server must use HTTPS with a chain to ISRG Root X1. That chain is signed
+with SHA-384, which wolfSSL leaves out, so these builds add it in
+`platformio.local.ini` and do not compile without it. Public builds skip
+certificate checks and do not carry it.
+Review `src/util/ReaderRoot.h` if the server changes certificate authority.

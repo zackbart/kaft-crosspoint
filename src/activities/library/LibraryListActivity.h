@@ -100,6 +100,7 @@ class LibraryListActivity final : public UiTabListActivity {
   // Shared tail of row activation and the options menu's Open entry.
   void openBookByPath(const std::string& path);
   void promptRebuildIndex();
+  void syncArticles();
   void resetAfterRebuild();
   void refreshShelves();
   // Recent-row long-press menu: open / remove from recents / delete / rebuild.

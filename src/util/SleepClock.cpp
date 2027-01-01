@@ -13,6 +13,7 @@
 #include <ctime>
 #include <vector>
 
+#include "ArticleQueue.h"
 #include "CrossPointSettings.h"
 
 // The book's cover inside the digits: 16 levels on the Plus, four dithered tones on the X4 Pro.
@@ -51,7 +52,7 @@ extern GfxRenderer renderer;  // main.cpp
 namespace sleepclock {
 namespace {
 
-constexpr uint32_t MAGIC = 0x4B434C33;  // "KCL3"
+constexpr uint32_t MAGIC = 0x4B434C34;  // "KCL4"
 
 // What is on the glass, for the wakes. Kept in RTC memory through deep sleep.
 struct State {
@@ -63,6 +64,7 @@ struct State {
   uint8_t cover;      // the book's cover inside the digits (a copy of it is on the card)
   uint8_t insets[4];  // Screen offset at bedtime, panel px: top, right, bottom, left
   int8_t fullHour;    // hour of the last full refresh: once an hour, against ghosting
+  int8_t morningDay;  // day of the month of the last morning wake
   char tz[48];
 };
 #if SLEEP_CLOCK_WAKES
@@ -70,6 +72,8 @@ RTC_DATA_ATTR State state;
 #else
 State state;
 #endif
+bool morningWake = false;
+constexpr int MORNING_HOUR = 8;
 
 // --- The digits --------------------------------------------------------------------------------
 // The same shapes as Kaft for KOReader's clockdigits.lua, on a grid three units wide, with
@@ -767,23 +771,26 @@ void armTimer() {
 #endif
 }
 
+bool powerKeyHeld() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  return freeink::metalioplus::powerKeyHeld();
+#else
+  const auto& input = BoardConfig::ACTIVE.input;
+  if (input.power < 0) return false;
+  pinMode(input.power, input.powerActiveHigh ? INPUT_PULLDOWN : INPUT_PULLUP);
+  return digitalRead(input.power) == (input.powerActiveHigh ? HIGH : LOW);
+#endif
+}
+
 [[noreturn]] void sleepAgain() {
   // A power key press during the redraw: start up properly, as a wake does.
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  if (freeink::metalioplus::powerKeyHeld()) {
+  if (powerKeyHeld()) {
     state.magic = 0;
     esp_restart();
   }
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
   powerManager.sleepWithRailsOn();
 #else
-  const auto& input = BoardConfig::ACTIVE.input;
-  if (input.power >= 0) {
-    pinMode(input.power, input.powerActiveHigh ? INPUT_PULLDOWN : INPUT_PULLUP);
-    if (digitalRead(input.power) == (input.powerActiveHigh ? HIGH : LOW)) {
-      state.magic = 0;
-      esp_restart();
-    }
-  }
   powerManager.startDeepSleep(gpio);
 #endif
   esp_restart();  // not reached
@@ -841,6 +848,7 @@ bool drawForSleep(const GfxRenderer& r, const bool withCover) {
   digitsFor(t, state.twelveHour, state.shown);
   showAll(r, l, state.shown);
   state.fullHour = static_cast<int8_t>(t.tm_hour);
+  state.morningDay = static_cast<int8_t>(t.tm_hour >= MORNING_HOUR ? t.tm_mday : 0);
   state.magic = MAGIC;
   LOG_INF("CLK", "Sleep clock %d%d:%d%d", state.shown[0], state.shown[1], state.shown[2], state.shown[3]);
   return true;
@@ -905,8 +913,27 @@ void wakeIfDue() {
   if (full) state.fullHour = static_cast<int8_t>(t.tm_hour);
 
   display.deepSleep();
+#if KAFT_ARTICLE_QUEUE
+  if (t.tm_hour == MORNING_HOUR && state.morningDay != t.tm_mday) {
+    state.morningDay = static_cast<int8_t>(t.tm_mday);
+    morningWake = true;
+    return;
+  }
+#endif
   armTimer();
   sleepAgain();
+#endif
+}
+
+bool isMorningWake() { return morningWake; }
+
+bool wakeRequested() {
+#if SLEEP_CLOCK_WAKES
+  static bool requested = false;
+  if (morningWake && !requested) requested = powerKeyHeld();
+  return requested;
+#else
+  return false;
 #endif
 }
 

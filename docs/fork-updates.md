@@ -28,11 +28,15 @@ the switch, but nothing switches back from a version that installs and then
 crashes. Recover over USB by flashing the last good release (see
 [Install](../README.md#install)). Books and settings stay on the memory card.
 
-## Personal daily reading build
+## Personal saved articles build
 
-In the ignored `platformio.local.ini`, add `-DKAFT_READER_CATALOG_ID=2` to
-the same `[kaft]` `home_flags` line as `-DKAFT_HOME_SERVER`. Use the number
-at the end of the Saved articles catalog path on your own CrossPoint Sync
-account. Set the server to its HTTPS origin without a trailing slash.
+In the ignored `platformio.local.ini`, add these to the same `[kaft]`
+`home_flags` line as `-DKAFT_HOME_SERVER`:
+
+`-DKAFT_READER_CATALOG_ID=2 -DWOLFSSL_SHA512 -DWOLFSSL_SHA384`
+
+Use the number at the end of the Saved articles catalog path on your own
+CrossPoint Sync account. Set the server to its HTTPS origin without a trailing
+slash.
 Keep the login on the device. Use the regular board build without
 `KAFT_RELEASE`. Keep this image private and separate from public releases.

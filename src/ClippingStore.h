@@ -78,6 +78,23 @@ class ClippingStore {
   static bool deleteForFilePath(const std::string& filePath, const std::string& bookType);
   // Move a book or folder together with its clipping stores and deletion journals.
   static bool moveBook(const std::string& from, const std::string& to);
+  // After a closed book's chapters moved: `newIndex` maps an old chapter to its new one, or -1 when
+  // it is gone. Clippings of a chapter that is gone keep their text but no longer have a place.
+  template <typename NewIndex>
+  static bool moveChapters(const std::string& filePath, const std::string& title, const std::string& bookType,
+                           NewIndex newIndex) {
+    ClippingStore store;
+    if (!store.loadForBook(filePath, title, "", bookType)) return false;
+    for (size_t i = 0; i < store.clippingSize; i++) {
+      Clipping& clipping = store.clippingRef(i);
+      const int index = newIndex(clipping.spineIndex);
+      if (index == clipping.spineIndex) continue;
+      clipping.spineIndex = index < 0 ? UINT16_MAX : static_cast<uint16_t>(index);
+      if (index < 0) clipping.startOffset = clipping.endOffset = UINT32_MAX;
+      store.dirty = true;
+    }
+    return store.saveToFile();
+  }
 
  private:
   static ClippingStore instance;

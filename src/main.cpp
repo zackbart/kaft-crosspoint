@@ -68,9 +68,9 @@
 #include "platform/S31TlsMemory.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
+#include "util/ArticleQueue.h"
 #include "util/AutoWarmth.h"
 #include "util/ButtonNavigator.h"
-#include "util/DailyArticles.h"
 #include "util/Gray16Tuning.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenInsets.h"
@@ -489,10 +489,10 @@ static bool joinWifiForSleep() {
     delay(100);
     WiFi.begin(network.ssid.c_str(), network.password.c_str());
     const unsigned long joinDeadline = millis() + 10000;
-    while (WiFi.status() != WL_CONNECTED && millis() < joinDeadline) {
+    while (WiFi.status() != WL_CONNECTED && millis() < joinDeadline && !sleepclock::wakeRequested()) {
       delay(100);
     }
-    if (WiFi.status() == WL_CONNECTED) break;
+    if (WiFi.status() == WL_CONNECTED || sleepclock::wakeRequested()) break;
     LOG_INF("SLP", "Join of %s timed out (status %d)", network.ssid.c_str(), static_cast<int>(WiFi.status()));
   }
   if (WiFi.status() != WL_CONNECTED) return false;
@@ -502,6 +502,15 @@ static bool joinWifiForSleep() {
   sleepJoinFailed = false;
   return true;
 }
+
+#if KAFT_ARTICLE_QUEUE
+bool joinSavedWifi() {
+  if (!deepSleepInProgress) sleepJoinFailed = false;
+  if (WiFi.status() != WL_CONNECTED) return joinWifiForSleep();
+  uint16_t battery = 0;
+  return !powerManager.readBatteryPercentage(battery) || battery >= 20;
+}
+#endif
 
 constexpr pluginevents::DrainLimits SLEEP_DRAIN_LIMITS{4, 15000};
 
@@ -663,14 +672,8 @@ void enterDeepSleep() {
 
   deliverSleepPluginEvents(bluetoothStopped);
   syncBookOnSleep(bluetoothStopped);
-#if defined(KAFT_HOME_SERVER) && defined(KAFT_READER_CATALOG_ID)
-  if (bluetoothStopped) {
-    dailyarticles::refresh([] {
-      if (WiFi.status() != WL_CONNECTED) return joinWifiForSleep();
-      uint16_t battery = 0;
-      return !powerManager.readBatteryPercentage(battery) || battery >= 20;
-    });
-  }
+#if KAFT_ARTICLE_QUEUE
+  if (bluetoothStopped) articlequeue::syncIfDue();
 #endif
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
@@ -779,6 +782,26 @@ void useHomeServerOnFirstBoot() {
 }
 #endif
 
+#if KAFT_ARTICLE_QUEUE
+// The sleep clock stays on the glass: nothing here draws.
+static void endMorningWake() {
+  if (sleepclock::wakeRequested()) {
+    sleepclock::stop();
+    esp_restart();
+  }
+  sleepclock::armWake();
+  powerManager.startDeepSleep(gpio);
+}
+
+static void syncArticlesAndSleepAgain() {
+  articlequeue::sync();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  Storage.prepareForDeepSleep();
+  endMorningWake();
+}
+#endif
+
 void setup() {
   BoardConfig::holdPowerRails();
   // The sleep clock's minute wake redraws the time and sleeps again before the rest of setup.
@@ -788,7 +811,7 @@ void setup() {
   // the expander's INT, which any key or the accelerometer can pull.
   // Unless the power key is held, sleep again now: before the rest of setup, so
   // a short press is still down, and without repeating the power-off pulses.
-  if (BoardConfig::isMetalioEInk4Plus() && esp_reset_reason() == ESP_RST_DEEPSLEEP &&
+  if (BoardConfig::isMetalioEInk4Plus() && esp_reset_reason() == ESP_RST_DEEPSLEEP && !sleepclock::isMorningWake() &&
       !freeink::metalioplus::powerKeyHeld()) {
     sleepclock::resleepIfActive();
     powerManager.sleepOnExpanderKey();
@@ -887,6 +910,9 @@ void setup() {
   // We need 6 open files concurrently when parsing a new chapter
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
+#if KAFT_ARTICLE_QUEUE
+    if (sleepclock::isMorningWake()) endMorningWake();
+#endif
     setupDisplayAndFonts(isSilentReboot);
     activityManager.goToFullScreenMessage(tr(STR_SD_CARD_ERROR), EpdFontFamily::BOLD, MessageIcon::SdCard);
     return;
@@ -939,6 +965,9 @@ void setup() {
   // Restore the monotonic clock floor before anything reads time() (event
   // timestamps, loan-expiry checks).
   trustedtime::init();
+#if KAFT_ARTICLE_QUEUE
+  if (sleepclock::isMorningWake()) syncArticlesAndSleepAgain();
+#endif
   bleturner::begin(pageturner::host, SETTINGS.ble);
 
   switch (wakeupReason) {

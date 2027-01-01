@@ -19,6 +19,7 @@
 #include "components/icons/controlCenterIcons.h"
 #include "components/icons/kaftIcons.h"
 #include "fontIds.h"
+#include "util/ArticleQueue.h"
 
 namespace {
 // Title and path: the largest bold UI face (the design's 22 px is not built in).
@@ -276,7 +277,7 @@ bool KaftTheme::drawAddHeader(const GfxRenderer& r, Rect rect, const char* title
 
 // Figma "Library" title row (Kaft home): the logo in a 40 px box at x=8 (not
 // tappable), the name after it, and three 40 px action boxes at the right:
-// frontlight, add, settings.
+// frontlight, add, settings. Builds with the article queue have a sync box left of add.
 void KaftTheme::drawLibraryHeader(const GfxRenderer& r, Rect rect, const char* title, const bool divider,
                                   LibraryHeaderLayout& layout) const {
   layout = LibraryHeaderLayout();
@@ -301,6 +302,9 @@ void KaftTheme::drawLibraryHeader(const GfxRenderer& r, Rect rect, const char* t
   kaftGrayFill(r, x, band.top + (band.height - icon) / 2, D(r, 1), icon, KaftShade::DIVIDER, 1);
   x -= D(r, 8);
   action(icon_k_add, layout.add);
+#if KAFT_ARTICLE_QUEUE
+  action(icon_k_refresh, layout.articles);
+#endif
   // Title 4 px after the logo box (x=52), like the back-button title row.
   const int titleX = logoX + box + D(r, 4);
   drawFit(r, titleX, band.textTop(r, TITLE_FONT), title, x - D(r, 8) - titleX);

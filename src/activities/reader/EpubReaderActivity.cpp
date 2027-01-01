@@ -80,6 +80,7 @@
 #include "components/themes/kaft/KaftReaderMenu.h"
 #include "fontIds.h"
 #include "sync/SyncEngine.h"
+#include "util/ArticleQueue.h"
 #include "util/BookChapterTitle.h"
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
@@ -983,7 +984,8 @@ void EpubReaderActivity::loop() {
   }
 
   if (atEndOfBook) {
-    pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath());
+    pendingReadFolderMove = SETTINGS.moveFinishedToReadFolder && !isInReadFolder(epub->getPath()) &&
+                            !articlequeue::isQueueBook(epub->getPath());
   } else {
     pendingReadFolderMove = false;
   }
@@ -1708,12 +1710,14 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
       lastPageTurnTime = millis();
       return true;
     } else if (currentSpineIndex + 1 < epub->getSpineItemsCount()) {
+      if (!section->isPartial()) articlequeue::noteFinished(epub->getPath(), currentSpineIndex);
       nextPageNumber = 0;
       currentSpineIndex++;
       section.reset();
       lastPageTurnTime = millis();
       return true;
     } else {
+      if (!section->isPartial()) articlequeue::noteFinished(epub->getPath(), currentSpineIndex);
       currentSpineIndex = epub->getSpineItemsCount();
       markFinishedAtEnd();
       lastPageTurnTime = millis();
@@ -5100,6 +5104,8 @@ void EpubReaderActivity::restoreSavedPosition() {
 void EpubReaderActivity::prepareForSleep() {
   ReaderActivity::prepareForSleep();
   if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.hasCredentials()) return;
+  // Its contents change with every article, so no other device has a book to match.
+  if (articlequeue::isQueueBook(epub->getPath())) return;
   // Sync On Sleep runs after this activity is gone, so hand over the position now.
   // ActivityManager already holds the render lock here; taking it again would deadlock.
   CrossPointPosition position = getCurrentPosition();

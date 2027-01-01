@@ -1,6 +1,6 @@
 #pragma once
 
-namespace dailyarticles {
+namespace articlequeue {
 // ISRG Root X1, https://letsencrypt.org/certificates/
 constexpr char ROOT_CA[] = R"pem(-----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAwTzELMAkG
@@ -31,4 +31,4 @@ mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57demyPxgcY
 xn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----
 )pem";
-}  // namespace dailyarticles
+}  // namespace articlequeue

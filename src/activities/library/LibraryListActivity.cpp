@@ -1,9 +1,11 @@
 #include "LibraryListActivity.h"
 
+#include <BlePageTurner.h>
 #include <BoardConfig.h>
 #include <Epub.h>
 #include <FreeInkUIIcon.h>
 #include <FsHelpers.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -12,6 +14,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>
+#include <WiFi.h>
 #include <Xtc.h>
 
 #include <algorithm>
@@ -43,6 +46,7 @@
 #include "components/icons/listIcons.h"
 #include "components/icons/search32.h"
 #include "fontIds.h"
+#include "util/ArticleQueue.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookProgress.h"
 #include "util/BookThumbs.h"
@@ -453,6 +457,30 @@ void LibraryListActivity::promptRebuildIndex() {
   resetAfterRebuild();
   requestUpdate(true);
 }
+
+#if KAFT_ARTICLE_QUEUE
+void LibraryListActivity::syncArticles() {
+  RenderLock lock(*this);
+  statusline::show(renderer, tr(STR_STATUS_CHECKING_ARTICLES));
+  if (auto* fontCache = renderer.getFontCacheManager()) fontCache->releaseSdFontCaches();
+  // Wi-Fi and the page turner's radio do not run together.
+  const auto result = bleturner::stopNow(2000) ? articlequeue::sync() : articlequeue::Result::Failed;
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  StrId note = StrId::STR_STATUS_NO_NEW_ARTICLES;
+  if (result == articlequeue::Result::Failed) note = StrId::STR_STATUS_ARTICLES_FAILED;
+  if (result == articlequeue::Result::Updated) {
+    note = StrId::STR_STATUS_ARTICLES_UPDATED;
+    GUI.releaseReadingShelf();
+    index.close();
+    rebuildIndex();
+    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot open library index");
+    resetAfterRebuild();
+  }
+  statusline::set(I18N.get(note), statusline::Tone::Note, statusline::NOTE_MS);
+  requestUpdate(true);
+}
+#endif
 
 void LibraryListActivity::resetAfterRebuild() {
   // Sort positions, group starts, and pinned rows all point into the old order.
@@ -1887,7 +1915,7 @@ void LibraryListActivity::drawFooter() {
 
 // --- Kaft Library home ------------------------------------------------------
 // The Kaft home is the same list machinery with other chrome: a title row with
-// three actions, the Reading / Unread / Finished shelves at the bottom, and the
+// three actions (four with the article sync), the Reading / Unread / Finished shelves at the bottom, and the
 // Reading shelf drawn by the theme instead of rows.
 
 bool LibraryListActivity::kaftShelves() const { return GUI.hasLibraryHeader(); }
@@ -2435,6 +2463,14 @@ bool LibraryListActivity::handleKaftInput() {
     haptic_feedback::touchAction();
     return true;
   }
+#if KAFT_ARTICLE_QUEUE
+  if (hit(header.articles)) {
+    app.clearTapFlash();
+    haptic_feedback::touchAction();
+    syncArticles();
+    return true;
+  }
+#endif
   if (hit(header.settings)) {
     app.clearTapFlash();
     activityManager.goToSettings();

@@ -34,8 +34,16 @@ bool drawForSleep(const GfxRenderer& renderer, bool withCover = false);
 void armWake();
 
 // First thing at boot. A wake by the clock's timer redraws the digits that changed and sleeps
-// again without starting the rest of the firmware. Returns for every other start.
+// again without starting the rest of the firmware. Returns for every other start, and for the
+// morning wake.
 void wakeIfDue();
+
+// The first timer wake from 8:00, once a day, in builds with the article queue: setup() goes on
+// far enough to fetch articles, then sleeps again.
+bool isMorningWake();
+
+// The power key was seen down during the morning wake: stop and start up properly.
+bool wakeRequested();
 
 // A deep-sleep wake that is neither the timer nor the power key: while the clock is on screen,
 // sleep again until its next minute. Returns otherwise.

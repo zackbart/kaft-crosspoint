@@ -559,13 +559,14 @@ class BaseTheme {
     return false;
   }
   // Library as a home screen (Kaft): a title row with three action boxes
-  // (frontlight, add, settings), a segmented control in a band at the bottom
+  // (frontlight, add, settings; article sync in builds with it), a segmented control in a band at the bottom
   // where the tab bar sits, and a Reading shelf above that band. The activity
   // hit-tests the rects these hooks fill in.
   struct LibraryHeaderLayout {
     Rect frontlight;
     Rect add;
     Rect settings;
+    Rect articles;
   };
   virtual bool hasLibraryHeader() const { return false; }
   // `divider`: the line under the title row (the lists have it, Reading not).

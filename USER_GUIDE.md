@@ -123,17 +123,19 @@ personal project: report problems on
 [GitHub](https://github.com/maxvoltar/kaft-crosspoint/issues), with the crash
 report if there is one.
 
-## Daily saved articles
+## Saved articles
 
-On a personal build with daily reading enabled, save a link with Steve.
-The first time the reader sleeps each day with a saved Wi-Fi network in
-range, it checks for new saves. Set the clock, sign into the Home catalog
-or progress sync and keep the battery at 20% or higher. The reader stays
-asleep until you wake it.
+On a personal build with saved articles enabled, save a link with Steve. Your
+unread articles are in one book called Saved articles, oldest first. New ones
+join the end. It holds up to 30; the rest join as you finish some. An article leaves once you turn past its last page, or when you
+ask Steve to remove it. Your place, bookmarks and highlights carry over.
 
-Look under Unread for Saved articles. Kaft starts with your existing
-saves, then picks up new and updated links. Each edition includes up to
-30 articles, oldest first, one chapter each. Large articles can reduce
-that number. Any remaining saves carry over to the next day.
-No new saves means no new book. If you save a link after today's check,
-you can still get it right away from the online catalog.
+The book updates:
+
+- when you tap the sync button at the top of the library
+- the first time the reader sleeps each day, and after you finish an article
+- at 8 AM, if Settings > Display > Sleep screen is a clock
+
+It needs a saved Wi-Fi network in range, the battery at 20% or higher, and the
+Home catalog or progress sync signed in. The 8 AM update also needs the clock
+set. To stop it and use the reader, hold the power key until the screen changes.
