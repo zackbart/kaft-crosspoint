@@ -1450,3 +1450,7 @@ with SHA-384, which wolfSSL leaves out, so these builds add it in
 `platformio.local.ini` and do not compile without it. Public builds skip
 certificate checks and do not carry it.
 Review `src/util/ReaderRoot.h` if the server changes certificate authority.
+
+`src/util/HomeServer.cpp` holds the login, addresses and certificate shared by
+the articles and by firmware updates, which these builds also take from the home
+server (`src/network/OtaUpdater.cpp`).

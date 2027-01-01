@@ -110,6 +110,8 @@ Filename under Settings > Progress sync.
 ## Updates
 
 Settings > System > Check for updates checks [this fork's releases](docs/fork-updates.md) over Wi-Fi.
+A personal build with saved articles enabled checks its home server instead, and
+needs the Home catalog or progress sync signed in.
 
 ## When something goes wrong
 

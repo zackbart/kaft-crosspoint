@@ -40,3 +40,14 @@ CrossPoint Sync account. Set the server to its HTTPS origin without a trailing
 slash.
 Keep the login on the device. Use the regular board build without
 `KAFT_RELEASE`. Keep this image private and separate from public releases.
+
+These builds do not read GitHub releases. Settings > System > Check for
+updates asks the home server instead, over a verified connection with the same
+login as the articles, and offers any build with a higher version or a higher
+number after `-dev.` (the commit count). To publish one, commit (new files too),
+build, and run this from the fleet repository:
+
+`services/reader/publish-firmware /path/to/kaft-crosspoint/.pio/build/<board>/firmware.bin`
+
+It refuses builds with changes to tracked files and builds that are not newer
+than the published one. If a build does not start, recover it over USB.

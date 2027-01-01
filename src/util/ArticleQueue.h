@@ -2,13 +2,10 @@
 
 #include <string>
 
+#include "HomeServer.h"
+
 // The "Saved articles" book: one EPUB with a chapter per unread article, kept in step with the
 // Reader service. A sync reports the finished articles and swaps in the current book.
-#if defined(KAFT_HOME_SERVER) && defined(KAFT_READER_CATALOG_ID)
-#define KAFT_ARTICLE_QUEUE 1
-#else
-#define KAFT_ARTICLE_QUEUE 0
-#endif
 
 namespace articlequeue {
 enum class Result { Updated, Unchanged, Failed };

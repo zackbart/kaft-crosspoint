@@ -17,10 +17,27 @@
 
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
+#include "util/HomeServer.h"
 
 namespace {
+#if KAFT_ARTICLE_QUEUE
+// A private build updates from the home server, by build number: 1.2.2-dev.2080 follows 1.2.2-dev.2079.
+std::string releaseUrl() {
+  return "firmware/" + std::string(board_tag::boardName(), board_tag::boardNameLen()) + ".json";
+}
+constexpr auto fetchUpdate = homeserver::fetch;
+
+int buildNumber(const char* version) {
+  const char* build = strstr(version, "-dev.");
+  return build ? atoi(build + 5) : 0;
+}
+#else
 // This fork updates from its own releases, not the original Kaft's. See docs/fork-updates.md.
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/zackbart/kaft-crosspoint/releases/latest";
+std::string releaseUrl() { return "https://api.github.com/repos/zackbart/kaft-crosspoint/releases/latest"; }
+bool fetchUpdate(const std::string& url, const HttpDownloader::DataCallback& onData) {
+  return HttpDownloader::fetchUrl(url, onData);
+}
+#endif
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
@@ -49,7 +66,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   }
   char assetName[48] = {};
   bool assetNameSet = false;
-  const bool ok = HttpDownloader::fetchUrl(latestReleaseUrl, [&](const uint8_t* data, size_t len) {
+  const bool ok = fetchUpdate(releaseUrl(), [&](const uint8_t* data, size_t len) {
     size_t offset = 0;
     while (!assetNameSet && offset < len) {
       releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
@@ -125,6 +142,10 @@ bool OtaUpdater::isUpdateNewer() const {
    */
   if (latestPatch != currentPatch) return latestPatch > currentPatch;
 
+#if KAFT_ARTICLE_QUEUE
+  return buildNumber(latestVersion.c_str()) > buildNumber(currentVersion);
+#endif
+
   // If we reach here, it means all segments are equal.
   // One final check, if we're on an RC build (contains "-rc"), we should consider the latest version as newer even if
   // the segments are equal, since RC builds are pre-release versions.
@@ -175,7 +196,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // the inactive OTA slot, but esp_ota_abort() below means it never becomes
   // the boot target.
   board_tag::Scanner tagScanner;
-  const bool fetchOk = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
+  const bool fetchOk = fetchUpdate(otaUrl, [&](const uint8_t* data, size_t len) {
     if (hdrLen < sizeof(hdr)) {
       const size_t take = std::min(len, sizeof(hdr) - hdrLen);
       std::memcpy(hdr + hdrLen, data, take);

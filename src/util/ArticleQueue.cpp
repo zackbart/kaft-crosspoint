@@ -5,12 +5,10 @@
 #include <HalClock.h>
 #include <HalMemory.h>
 #include <HalStorage.h>
-#include <KOReaderCredentialStore.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
 #include <TrustedTime.h>
-#include <base64.h>
 
 #include "ArticleFeed.h"
 #include "BookCacheUtils.h"
@@ -18,20 +16,13 @@
 #include "BooksFolder.h"
 #include "ClippingStore.h"
 #include "CrossPointState.h"
-#include "OpdsServerStore.h"
-#include "PluginHttp.h"
+#include "HomeServer.h"
 #include "ReadStateStore.h"
 #include "ReaderRoot.h"
 #include "RecentBooksStore.h"
 #include "SleepClock.h"
 #include "activities/reader/ProgressFile.h"
 #include "network/HttpDownloader.h"
-
-#ifndef SIMULATOR
-#ifndef WOLFSSL_SHA384
-#error "The Reader certificate chain needs -DWOLFSSL_SHA512 -DWOLFSSL_SHA384, see docs/fork-updates.md"
-#endif
-#endif
 
 namespace articlequeue {
 namespace {
@@ -40,8 +31,6 @@ constexpr char FINISHED[] = "/.crosspoint/article-queue-finished";
 constexpr char TEMP[] = "/.crosspoint/article-queue.part";
 constexpr char BOOK_NAME[] = "/Saved articles.epub";
 constexpr char SWAPPING[] = "0000000000000000";  // revision of a book that was being replaced
-constexpr char HOME[] = KAFT_HOME_SERVER;
-static_assert(std::string_view(HOME).starts_with("https://") && KAFT_READER_CATALOG_ID > 0);
 
 struct State {
   uint32_t day = 0;      // local date of the last sync, YYYYMMDD
@@ -82,18 +71,6 @@ Ids loadFinished() {
   return ids;
 }
 
-std::string authorization() {
-  for (const auto& server : OPDS_STORE.getServers()) {
-    if ((server.url == KAFT_HOME_SERVER "/opds" || server.url == KAFT_HOME_SERVER "/opds/") &&
-        !server.username.empty() && !server.password.empty()) {
-      return std::string("Basic ") + base64::encode((server.username + ":" + server.password).c_str()).c_str();
-    }
-  }
-  if (KOREADER_STORE.getServerUrl() == HOME && KOREADER_STORE.hasCredentials())
-    return KOREADER_STORE.getBasicAuthorization();
-  return {};
-}
-
 uint32_t localDay() {
   struct tm date{};
   if (!halClock.localTime(date) || date.tm_year < 125) {
@@ -121,7 +98,7 @@ bool get(const std::string& url, const std::string& auth, const freeink::SecureH
          const freeink::SecureHttpClient::AbortCallback& expired) {
   if (expired() || !enoughHeap()) return false;
   freeink::SecureHttpClient client;
-  client.setCACert(ROOT_CA);
+  client.setCACert(homeserver::ROOT_CA);
   client.setTimeout(10000);
   client.setUserAgent("CrossPoint");
   if (!client.begin(url) || !client.connect(expired)) return false;
@@ -252,10 +229,7 @@ bool replaceBook(const std::string& book, State& state, const Issue& issue) {
 Result fetch(State& state, const std::string& auth) {
   const auto start = millis();
   const auto expired = [start] { return millis() - start >= 25000 || sleepclock::wakeRequested(); };
-  const std::string proxy = KAFT_HOME_SERVER "/opds/" + std::to_string(KAFT_READER_CATALOG_ID) + "?u=";
-  const auto address = [&](const std::string& path) {
-    return proxy + pluginhttp::urlEncodeQuery(std::string(ROOT) + "/" + path);
-  };
+  const auto address = [](const std::string& file) { return homeserver::address("queue/" + file); };
   const Ids finished = loadFinished();
   Issue issue;
   {
@@ -301,7 +275,7 @@ void noteFinished(const std::string& bookPath, const int chapter) {
 }
 
 Result sync() {
-  const auto auth = authorization();
+  const auto auth = homeserver::authorization();
   if (auth.empty() || !joinSavedWifi()) return Result::Failed;
   State state = loadState();
   const Result result = fetch(state, auth);
